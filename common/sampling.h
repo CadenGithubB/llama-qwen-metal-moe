@@ -67,6 +67,15 @@ struct llama_sampler * common_sampler_get(const struct common_sampler * gsmpl);
 //
 llama_token common_sampler_sample(struct common_sampler * gsmpl, struct llama_context * ctx, int idx, bool grammar_first = false);
 
+// M1 fork: allow the greedy scan in common_sampler_sample for this sampler. Only for an owner that never calls
+// common_sampler_get_candidates (or reads the candidates in any other way) after a sample: with the scan the
+// candidate list holds only the chosen token. Off by default.
+void common_sampler_set_greedy_scan(struct common_sampler * gsmpl, bool on);
+
+// counters of the greedy scan in common_sampler_sample: tokens it returned, tokens checked against the full chain
+// (LLAMA_SAMPLER_ARGMAX_VERIFY), tokens that took the full chain only
+void common_sampler_argmax_stats(int64_t * n_fast, int64_t * n_checked, int64_t * n_full);
+
 // generalized version of common_sampler_sample
 //
 // will cross-reference the sampled tokens with a batch of draft tokens and accept those that match

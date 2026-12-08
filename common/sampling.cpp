@@ -14,7 +14,12 @@
 #include <cstring>
 #include <random>
 #include <unordered_map>
+#include <atomic>
 #include <vector>
+
+#if defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 
 // the ring buffer works similarly to std::deque, but with a fixed capacity
 // TODO: deduplicate with llama-impl.h
@@ -170,6 +175,11 @@ struct common_sampler {
     }
 
     mutable int64_t t_total_us = 0;
+
+    // M1 fork: the owner of this sampler never reads its candidates after common_sampler_sample(), so a greedy
+    // sample may skip building them (see common_sampler_argmax_ok). Off unless the owner turns it on; a clone or a
+    // copy does not inherit it.
+    bool greedy_scan = false;
 };
 
 std::string common_params_sampling::print() const {
@@ -611,6 +621,161 @@ struct llama_sampler * common_sampler_get(const struct common_sampler * gsmpl) {
     return gsmpl->chain;
 }
 
+// Greedy sampling without the candidate array.
+// With temperature 0 the chain ends in the greedy sampler. When every sampler in front of it either does nothing
+// with its settings or only drops candidates other than the largest one (top-k, top-p, min-p), the chain returns
+// the token with the largest logit. If exactly one logit is the largest (and it is finite), that token is the
+// result whatever order the chain sorts in, so it can be found with one scan of the logits instead of building
+// and sorting the list of all tokens. Ties, non-finite values and every other configuration take the full chain.
+//   LLAMA_SAMPLER_ARGMAX_OFF=1     always the full chain (upstream)
+//   LLAMA_SAMPLER_ARGMAX_VERIFY=1  scan, then the full chain, and abort if the two tokens differ
+// Both are read once.
+static int common_sampler_argmax_mode() {
+    static const int mode = getenv("LLAMA_SAMPLER_ARGMAX_OFF") ? 0 : getenv("LLAMA_SAMPLER_ARGMAX_VERIFY") ? 2 : 1;
+    return mode;
+}
+
+static std::atomic<int64_t> common_sampler_argmax_n[3]; // fast, checked, full chain (samplers that opted in only)
+
+void common_sampler_argmax_stats(int64_t * n_fast, int64_t * n_checked, int64_t * n_full) {
+    *n_fast    = common_sampler_argmax_n[0];
+    *n_checked = common_sampler_argmax_n[1];
+    *n_full    = common_sampler_argmax_n[2];
+}
+
+// true if the chain of this sampler returns the token with the largest logit whenever that token is unique
+static bool common_sampler_argmax_ok(const struct common_sampler * gsmpl) {
+    const auto & params = gsmpl->params;
+
+    if (!gsmpl->greedy_scan) {
+        // the caller may read the candidates afterwards (for example examples/speculative and the draft samplers
+        // in common/speculative.cpp); only the full chain leaves them as upstream does
+        return false;
+    }
+
+    if (gsmpl->grmr || gsmpl->rbudget || params.mirostat != 0 || params.n_probs != 0 || params.samplers.empty()) {
+        return false;
+    }
+    if (params.samplers.back() != COMMON_SAMPLER_TYPE_TEMPERATURE || params.temp != 0.0f || params.dynatemp_range != 0.0f) {
+        return false;
+    }
+
+    for (const auto & cnstr : params.samplers) {
+        switch (cnstr) {
+            case COMMON_SAMPLER_TYPE_TOP_K:
+            case COMMON_SAMPLER_TYPE_TOP_P:
+            case COMMON_SAMPLER_TYPE_MIN_P:
+            case COMMON_SAMPLER_TYPE_TEMPERATURE:
+                // keep the largest logit, change no logit (temperature 0 only clears the others)
+                break;
+            case COMMON_SAMPLER_TYPE_PENALTIES:
+                if (params.penalty_repeat != 1.0f || params.penalty_freq != 0.0f || params.penalty_present != 0.0f) {
+                    return false;
+                }
+                break;
+            case COMMON_SAMPLER_TYPE_DRY:
+                if (params.dry_multiplier != 0.0f) {
+                    return false;
+                }
+                break;
+            case COMMON_SAMPLER_TYPE_TOP_N_SIGMA:
+                if (!(params.top_n_sigma <= 0.0f)) { // NaN takes the full chain too
+                    return false;
+                }
+                break;
+            case COMMON_SAMPLER_TYPE_TYPICAL_P:
+                if (!(params.typ_p >= 1.0f)) {
+                    return false;
+                }
+                break;
+            case COMMON_SAMPLER_TYPE_XTC:
+                if (!(params.xtc_probability <= 0.0f)) { // upstream XTC acts on NaN
+                    return false;
+                }
+                break;
+            default:
+                return false;
+        }
+    }
+
+    // the chain must be the one built from these settings: one sampler per entry, then greedy (no logit bias in front)
+    const int32_t n_chain = llama_sampler_chain_n(gsmpl->chain);
+    if (n_chain != (int32_t) params.samplers.size() + 1) {
+        return false;
+    }
+    const char * name_last = llama_sampler_name(llama_sampler_chain_get(gsmpl->chain, n_chain - 1));
+
+    return name_last != nullptr && strcmp(name_last, "greedy") == 0;
+}
+
+void common_sampler_set_greedy_scan(struct common_sampler * gsmpl, bool on) {
+    if (gsmpl) {
+        gsmpl->greedy_scan = on;
+    }
+}
+
+// the index of the single largest logit, or -1 if there is a tie, a NaN or no finite largest value
+static int32_t common_sampler_argmax(const float * logits, int32_t n) {
+    // the largest value; a NaN anywhere makes it NaN (NEON part) or is seen in the plain loop
+    float max_l = -INFINITY;
+    int32_t i = 0;
+#if defined(__ARM_NEON)
+    {
+        float32x4_t m0 = vdupq_n_f32(-INFINITY);
+        float32x4_t m1 = m0;
+        float32x4_t m2 = m0;
+        float32x4_t m3 = m0;
+        for (; i + 16 <= n; i += 16) {
+            m0 = vmaxq_f32(m0, vld1q_f32(logits + i));
+            m1 = vmaxq_f32(m1, vld1q_f32(logits + i + 4));
+            m2 = vmaxq_f32(m2, vld1q_f32(logits + i + 8));
+            m3 = vmaxq_f32(m3, vld1q_f32(logits + i + 12));
+        }
+        max_l = vmaxvq_f32(vmaxq_f32(vmaxq_f32(m0, m1), vmaxq_f32(m2, m3)));
+    }
+#endif
+    bool has_nan = max_l != max_l;
+    for (; i < n; i++) {
+        has_nan = has_nan || logits[i] != logits[i];
+        max_l   = logits[i] > max_l ? logits[i] : max_l;
+    }
+
+    if (has_nan || !std::isfinite(max_l)) {
+        return -1;
+    }
+
+    // every position that holds the largest value (+0 and -0 count as equal, so they are a tie)
+    int32_t n_max = 0;
+    int32_t i_max = -1;
+    i = 0;
+#if defined(__ARM_NEON)
+    {
+        const float32x4_t vm = vdupq_n_f32(max_l);
+        for (; i + 16 <= n; i += 16) {
+            const uint32x4_t e = vorrq_u32(
+                    vorrq_u32(vceqq_f32(vld1q_f32(logits + i),     vm), vceqq_f32(vld1q_f32(logits + i + 4),  vm)),
+                    vorrq_u32(vceqq_f32(vld1q_f32(logits + i + 8), vm), vceqq_f32(vld1q_f32(logits + i + 12), vm)));
+            if (vmaxvq_u32(e) != 0) {
+                for (int32_t j = i; j < i + 16; j++) {
+                    if (logits[j] == max_l) {
+                        n_max++;
+                        i_max = j;
+                    }
+                }
+            }
+        }
+    }
+#endif
+    for (; i < n; i++) {
+        if (logits[i] == max_l) {
+            n_max++;
+            i_max = i;
+        }
+    }
+
+    return n_max == 1 ? i_max : -1;
+}
+
 llama_token common_sampler_sample(struct common_sampler * gsmpl, struct llama_context * ctx, int idx, bool grammar_first) {
     llama_synchronize(ctx);
 
@@ -618,6 +783,38 @@ llama_token common_sampler_sample(struct common_sampler * gsmpl, struct llama_co
     const auto tm = gsmpl->tm();
 
     llama_token id = LLAMA_TOKEN_NULL;
+
+    // greedy sampling without the candidate array, see common_sampler_argmax_ok()
+    llama_token id_argmax = LLAMA_TOKEN_NULL;
+
+    if (common_sampler_argmax_mode() != 0 && common_sampler_argmax_ok(gsmpl) &&
+            llama_get_sampled_token_ith(ctx, idx) == LLAMA_TOKEN_NULL &&
+            llama_get_sampled_probs_ith(ctx, idx) == nullptr &&
+            llama_get_sampled_logits_ith(ctx, idx) == nullptr) {
+        const float * logits = llama_get_logits_ith(ctx, idx);
+        GGML_ASSERT(logits != nullptr);
+
+        const int32_t i_max = common_sampler_argmax(logits, llama_vocab_n_tokens(llama_model_get_vocab(llama_get_model(ctx))));
+
+        if (i_max >= 0) {
+            id_argmax = (llama_token) i_max;
+
+            if (common_sampler_argmax_mode() == 1) {
+                // leave the one candidate behind, selected
+                gsmpl->cur.resize(1);
+                gsmpl->cur[0] = llama_token_data{ id_argmax, logits[i_max], 1.0f };
+                gsmpl->cur_p  = { gsmpl->cur.data(), 1, 0, true };
+
+                common_sampler_argmax_n[0]++;
+
+                return id_argmax;
+            }
+        }
+    }
+
+    if (id_argmax == LLAMA_TOKEN_NULL && gsmpl->greedy_scan) {
+        common_sampler_argmax_n[2]++;
+    }
 
     auto & grmr  = gsmpl->grmr;
     auto & rbudget = gsmpl->rbudget;
@@ -658,6 +855,16 @@ llama_token common_sampler_sample(struct common_sampler * gsmpl, struct llama_co
     llama_sampler_apply(chain, &cur_p);
 
     id = cur_p.data[cur_p.selected].id;
+
+    if (id_argmax != LLAMA_TOKEN_NULL) {
+        // LLAMA_SAMPLER_ARGMAX_VERIFY: the scan must name the token of the full chain
+        if (id_argmax != id) {
+            fprintf(stderr, "SAMPLER_ARGMAX_VERIFY: MISMATCH (scan %d, chain %d)\n", (int) id_argmax, (int) id);
+            fflush(stderr);
+            abort();
+        }
+        common_sampler_argmax_n[1]++;
+    }
 
     if (grammar_first || !grammar_should_apply(gsmpl)) {
         return id;

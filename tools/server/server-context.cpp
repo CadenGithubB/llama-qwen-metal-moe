@@ -47,6 +47,46 @@
 
 constexpr int HTTP_POLLING_SECONDS = 1;
 
+// The prompt copy handed to the draft call, once per cycle.
+// Upstream builds a new vector with one push per token of the whole context (get_text_tokens).
+// Without media every entry is a text token, so the same content is copied into the kept buffer.
+//   LLAMA_SPEC_PROMPT_OFF=1     upstream copy
+//   LLAMA_SPEC_PROMPT_VERIFY=1  fast copy, compared with the upstream copy every time (abort on a difference)
+// Both are read once.
+static int server_spec_prompt_mode() {
+    static const int mode = getenv("LLAMA_SPEC_PROMPT_OFF") ? 0 : getenv("LLAMA_SPEC_PROMPT_VERIFY") ? 2 : 1;
+    return mode;
+}
+
+static int64_t server_spec_prompt_n_verified = 0;
+
+static void server_spec_prompt_copy(const server_tokens & tokens, llama_tokens & dst) {
+    if (server_spec_prompt_mode() == 0 || tokens.has_mtmd) {
+        dst = tokens.get_text_tokens();
+        return;
+    }
+
+    const llama_tokens & all = tokens.get_tokens();
+    if (std::find(all.begin(), all.end(), LLAMA_TOKEN_NULL) != all.end()) {
+        // an entry that get_text_tokens() would drop: not expected without media, keep the upstream copy
+        dst = tokens.get_text_tokens();
+        return;
+    }
+
+    dst.assign(all.begin(), all.end());
+
+    if (server_spec_prompt_mode() == 2) {
+        const llama_tokens ref = tokens.get_text_tokens();
+        if (ref != dst) {
+            fprintf(stderr, "SPEC_PROMPT_VERIFY: MISMATCH (%zu tokens against %zu)\n", dst.size(), ref.size());
+            fflush(stderr);
+            abort();
+        }
+        server_spec_prompt_n_verified++;
+    }
+}
+
+
 static common_speculative_output_limits server_output_limits(const common_params & params) {
     if (!params.mmproj.path.empty()) {
         const auto mcaps = mtmd_get_cap_from_file(params.mmproj.path.c_str());
@@ -2056,6 +2096,8 @@ private:
         if (task.need_sampling()) {
             try {
                 slot.smpl.reset(common_sampler_init(model_tgt, task.params.sampling));
+                // M1 fork: the server reads this sampler's candidates only with n_probs > 0, which turns the scan off
+                common_sampler_set_greedy_scan(slot.smpl.get(), true);
             } catch (std::exception & e) {
                 std::string err_msg = std::string("Failed to initialize samplers: ") + e.what();
                 send_error(task, err_msg, ERROR_TYPE_INVALID_REQUEST);
@@ -3564,6 +3606,25 @@ private:
             }
 
             if (all_idle) {
+                if (server_spec_prompt_n_verified > 0) {
+                    fprintf(stderr, "SPEC_PROMPT_VERIFY: %lld copies checked, 0 differences\n", (long long) server_spec_prompt_n_verified);
+                    fflush(stderr);
+                    server_spec_prompt_n_verified = 0;
+                }
+
+                {
+                    // greedy scan counters, printed when the scan self-check (LLAMA_SAMPLER_ARGMAX_VERIFY) checked tokens
+                    static int64_t n_prev[3] = { 0, 0, 0 };
+                    int64_t n[3];
+                    common_sampler_argmax_stats(&n[0], &n[1], &n[2]);
+                    if (n[1] != n_prev[1]) {
+                        fprintf(stderr, "SAMPLER_ARGMAX: %lld by scan, %lld checked against the full chain (0 differences), %lld full chain only\n",
+                                (long long) (n[0] - n_prev[0]), (long long) (n[1] - n_prev[1]), (long long) (n[2] - n_prev[2]));
+                        fflush(stderr);
+                    }
+                    n_prev[0] = n[0]; n_prev[1] = n[1]; n_prev[2] = n[2];
+                }
+
                 SRV_TRC("%s", "all slots are idle\n");
 
                 metrics_flush_idle();
@@ -3886,7 +3947,7 @@ private:
                             slot.spec_ckpt.update_dft(ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
                         }
 
-                        slot.spec_prompt = slot.prompt.tokens.get_text_tokens();
+                        server_spec_prompt_copy(slot.prompt.tokens, slot.spec_prompt);
 
                         const bool spec_reject = slot.use_spec_rejection();
 
