@@ -318,6 +318,7 @@ static size_t ggml_backend_metal_buffer_type_get_alloc_size(ggml_backend_buffer_
         case GGML_OP_UNARY:
             {
                 res += ggml_metal_op_scale_silu_extra(tensor);
+                res += ggml_metal_op_ssm_conv_replay_extra(tensor);
             } break;
         case GGML_OP_CONV_2D:
             {
@@ -326,6 +327,10 @@ static size_t ggml_backend_metal_buffer_type_get_alloc_size(ggml_backend_buffer_
         case GGML_OP_ARGMAX:
             {
                 res += ggml_metal_op_argmax_extra(tensor);
+            } break;
+        case GGML_OP_SSM_CONV:
+            {
+                res += ggml_metal_op_ssm_conv_replay_extra(tensor); // M1 fork: self-check only
             } break;
         default:
             break;

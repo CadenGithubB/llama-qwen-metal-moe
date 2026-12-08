@@ -526,3 +526,66 @@ kernel void kernel_ssm_conv_state_silu_f32(
     so[args.store_sj]   = w1;
     so[2*args.store_sj] = w2;
 }
+
+// M1 fork: conv state with replay (build_conv_state_replay, d_conv 4), fused:
+// GET_ROWS(hist, cols) -> CONCAT(window, x) -> store of the last n_dst columns -> CONT(TRANSPOSE) -> SSM_CONV -> SILU
+// one thread per (channel, seq). a thread reads the window of its channel before it stores,
+// so the store may be the history row itself. same sums as kernel_ssm_conv_f32_f32_4 with silu
+kernel void kernel_ssm_conv_replay_silu_f32(
+        constant ggml_metal_kargs_ssm_conv_replay & args,
+        device const float   * hist,
+        device const int32_t * cols,
+        device const float   * x,
+        device const float   * w,
+        device       float   * store,
+        device       float   * dst,
+        uint3 tgpig[[threadgroup_position_in_grid]],
+        uint3 tpitg[[thread_position_in_threadgroup]],
+        uint3   ntg[[threads_per_threadgroup]]) {
+    const int c = tgpig.x*ntg.x + tpitg.x;
+    const int s = tgpig.y;
+
+    if (c >= args.C) {
+        return;
+    }
+
+    device const int32_t * ci = cols + s*args.cols_ss;
+    device const float   * hs = hist + s*args.hist_ss + c;
+
+    const float h0 = hs[ci[0]*args.hist_sj];
+    const float h1 = hs[ci[1]*args.hist_sj];
+    const float h2 = hs[ci[2]*args.hist_sj];
+
+    device const float * wc = w + c*args.w_sc;
+    const float4 wv = float4(wc[0], wc[1], wc[2], wc[3]);
+
+    device const float * xs = x   + s*args.x_ss + c;
+    device       float * ds = dst + (uint64_t) s*args.n_t*args.C + c;
+
+    float w0 = h0;
+    float w1 = h1;
+    float w2 = h2;
+
+    for (int t = 0; t < args.n_t; ++t) {
+        const float xt = xs[t*args.x_st];
+
+        float sumf = 0.0f;
+        sumf += dot(float4(w0, w1, w2, xt), wv);
+
+        ds[t*args.C] = sumf/(1.0f + exp(-sumf));
+
+        w0 = w1;
+        w1 = w2;
+        w2 = xt;
+    }
+
+    // the last n_dst columns of [h0 h1 h2 | x], all reads of the window are done
+    device float * so = store + s*args.store_ss + c;
+
+    const int first = 3 + args.n_t - args.n_dst;
+    for (int j = 0; j < args.n_dst; ++j) {
+        const int g = first + j;
+        const float v = g == 0 ? h0 : g == 1 ? h1 : g == 2 ? h2 : xs[(g - 3)*args.x_st];
+        so[j*args.store_sj] = v;
+    }
+}

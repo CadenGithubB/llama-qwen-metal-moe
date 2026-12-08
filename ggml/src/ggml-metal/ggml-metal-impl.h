@@ -1110,6 +1110,21 @@ typedef struct {
     uint64_t store_ss;
 } ggml_metal_kargs_ssm_conv_state;
 
+// M1 fork: conv state with replay (build_conv_state_replay), see kernel_ssm_conv_replay_silu_f32
+typedef struct {
+    int32_t  C;        // channels
+    int32_t  n_t;      // new tokens per seq
+    int32_t  n_dst;    // columns stored back (the last n_dst of [window | new])
+    uint64_t hist_sj;  // history: stride between columns and seqs (in floats), channels are next to each other
+    uint64_t hist_ss;
+    uint64_t cols_ss;  // window column index: stride between seqs (in ints)
+    uint64_t x_st;     // x: stride between tokens and seqs (in floats)
+    uint64_t x_ss;
+    uint64_t w_sc;     // weights: stride between channels (in floats)
+    uint64_t store_sj; // store: stride between columns and seqs (in floats)
+    uint64_t store_ss;
+} ggml_metal_kargs_ssm_conv_replay;
+
 typedef struct {
     int32_t  ne00;
     int32_t  ne01;

@@ -816,6 +816,17 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_ssm_conv_state(g
     return res;
 }
 
+ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_ssm_conv_replay(ggml_metal_library_t lib) {
+    const char * name = "kernel_ssm_conv_replay_silu_f32";
+
+    ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
+    if (!res.pipeline) {
+        res = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
+    }
+
+    return res;
+}
+
 ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_gated_delta_net(ggml_metal_library_t lib, const ggml_tensor * op, bool pro) {
     char base[256];
     char name[256];

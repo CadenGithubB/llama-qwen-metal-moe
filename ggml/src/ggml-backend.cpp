@@ -2666,6 +2666,7 @@ bool ggml_op_alloc_size_may_expand(enum ggml_op op) {
         case GGML_OP_CONV_2D:
         case GGML_OP_UNARY: // M1 fork: scratch for the SCALE + silu self-check only
         case GGML_OP_LIGHTNING_INDEXER: // M1 fork: scratch for the gather self-check only
+        case GGML_OP_SSM_CONV: // M1 fork: scratch for the replay conv self-check only
             return true;
         default:
             return false;

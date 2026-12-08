@@ -197,6 +197,7 @@ static bool ggml_metal_op_concurrency_add(ggml_metal_op_t ctx, const ggml_tensor
 
 static int ggml_metal_op_gdn_prologue  (ggml_metal_op_t ctx, int idx, int n_fuse);
 static int ggml_metal_op_ssm_conv_state(ggml_metal_op_t ctx, int idx, int n_fuse);
+static int ggml_metal_op_ssm_conv_replay(ggml_metal_op_t ctx, int idx, int n_fuse);
 
 static int ggml_metal_op_encode_impl(ggml_metal_op_t ctx, int idx) {
     struct ggml_tensor * node = ctx->node(idx);
@@ -304,13 +305,17 @@ static int ggml_metal_op_encode_impl(ggml_metal_op_t ctx, int idx) {
 
     // fusions that start at a node whose own encoder does not know them
     bool encoded = false;
-    if (ctx->use_fusion() && (node->op == GGML_OP_CONCAT || node->op == GGML_OP_RMS_NORM)) {
+    if (ctx->use_fusion() && (node->op == GGML_OP_CONCAT || node->op == GGML_OP_RMS_NORM || node->op == GGML_OP_GET_ROWS)) {
         int n = 1;
         const ggml_metal_fusion * fusion = ctx->can_fuse(idx, GGML_METAL_FUSION_FULL, &n);
         const ggml_metal_fusion_id id = fusion ? ggml_metal_fusion_get_id(fusion) : GGML_METAL_FUSION_NONE;
 
         if (id == GGML_METAL_FUSION_SSM_CONV_STATE) {
             n_fuse  = ggml_metal_op_ssm_conv_state(ctx, idx, n);
+            encoded = true;
+            ctx->count_fusions(fusion);
+        } else if (id == GGML_METAL_FUSION_SSM_CONV_REPLAY) {
+            n_fuse  = ggml_metal_op_ssm_conv_replay(ctx, idx, n);
             encoded = true;
             ctx->count_fusions(fusion);
         } else if (id == GGML_METAL_FUSION_GDN_PROLOGUE) {
@@ -2631,6 +2636,157 @@ static int ggml_metal_op_ssm_conv_state(ggml_metal_op_t ctx, int idx, int n_fuse
 
     if (ggml_metal_fusion_info_debug(ctx->finfo) > 1) {
         GGML_LOG_DEBUG("%s: fuse: CONCAT + CPY + SSM_CONV + UNARY\n", __func__);
+    }
+
+    return n_fuse;
+}
+
+// M1 fork: self-check only (GGML_METAL_SSM_REPLAY_VERIFY): room after the silu output of a replay conv for the fused
+// kernel's copy of the silu output and of the stored columns (at most all columns of the concat)
+// the ssm_conv gets the same room: the allocator may put the silu in place over it, and then needs it to be as large
+size_t ggml_metal_op_ssm_conv_replay_extra(const ggml_tensor * op) {
+    if (!ggml_metal_fusion_ssm_replay_verify()) {
+        return 0;
+    }
+    const ggml_tensor * conv = op;
+    if (op->op == GGML_OP_UNARY) {
+        if (ggml_get_unary_op(op) != GGML_UNARY_OP_SILU || op->type != GGML_TYPE_F32) {
+            return 0;
+        }
+        conv = op->src[0];
+    }
+    if (!conv || conv->op != GGML_OP_SSM_CONV || conv->type != GGML_TYPE_F32 ||
+        conv->src[0]->op != GGML_OP_CONT || conv->src[0]->src[0]->op != GGML_OP_TRANSPOSE) {
+        return 0;
+    }
+    const ggml_tensor * cat = conv->src[0]->src[0]->src[0];
+    if (cat->op != GGML_OP_CONCAT || cat->src[0]->op != GGML_OP_GET_ROWS) {
+        return 0;
+    }
+    // the silu has the shape of the ssm_conv
+    const size_t n2 = GGML_PAD(ggml_nbytes(conv), 16);
+    return (n2 - ggml_nbytes(conv)) + n2 + GGML_PAD(ggml_nbytes(cat), 16); // [pad][silu copy][store copy]
+}
+
+// M1 fork: GGML_METAL_FUSION_SSM_CONV_REPLAY: GET_ROWS + CONCAT + CPY (store) + CONT + SSM_CONV + SILU in one kernel
+// idx is the GET_ROWS, then the concat, the cpy, the cont, the ssm_conv and the silu
+static int ggml_metal_op_ssm_conv_replay(ggml_metal_op_t ctx, int idx, int n_fuse) {
+    GGML_ASSERT(n_fuse == 6);
+
+    const ggml_tensor * gr   = ctx->node(idx + 0);
+    const ggml_tensor * cat  = ctx->node(idx + 1);
+    const ggml_tensor * cpy  = ctx->node(idx + 2);
+    const ggml_tensor * conv = ctx->node(idx + 4);
+    const ggml_tensor * silu = ctx->node(idx + 5);
+
+    ggml_metal_library_t lib = ctx->lib;
+    ggml_metal_encoder_t enc = ctx->enc;
+
+    const ggml_tensor * hist  = gr->src[0];
+    const ggml_tensor * cols  = gr->src[1];
+    const ggml_tensor * x     = cat->src[1];
+    const ggml_tensor * store = cpy->src[1];
+    const ggml_tensor * w     = conv->src[1];
+
+    const int32_t C     = (int32_t) cat->ne[0];
+    const int32_t S     = (int32_t) cat->ne[2];
+    const int32_t n_t   = (int32_t) x->ne[1];
+    const int32_t n_dst = (int32_t) store->ne[1];
+
+    const bool verify = ggml_metal_op_ssm_conv_replay_extra(silu) > 0;
+
+    // self-check: the fused kernel writes to the room after the silu output, the plain nodes write the real outputs
+    ggml_metal_buffer_id bid_dst   = ggml_metal_get_buffer_id(silu);
+    ggml_metal_buffer_id bid_store = ggml_metal_get_buffer_id(store);
+    ggml_metal_buffer_id bid_ref   = bid_dst;
+    ggml_metal_buffer_id bid_ref2  = bid_dst;
+    bid_ref.offs  += GGML_PAD(ggml_nbytes(silu), 16);
+    bid_ref2.offs += 2*GGML_PAD(ggml_nbytes(silu), 16);
+
+    ggml_metal_kargs_ssm_conv_replay args = {
+        /*.C        =*/ C,
+        /*.n_t      =*/ n_t,
+        /*.n_dst    =*/ n_dst,
+        /*.hist_sj  =*/ hist->nb[1]/sizeof(float),
+        /*.hist_ss  =*/ hist->nb[2]/sizeof(float),
+        /*.cols_ss  =*/ cols->nb[1]/sizeof(int32_t),
+        /*.x_st     =*/ x->nb[1]/sizeof(float),
+        /*.x_ss     =*/ x->nb[2]/sizeof(float),
+        /*.w_sc     =*/ w->nb[1]/sizeof(float),
+        /*.store_sj =*/ verify ? (uint64_t) C         : store->nb[1]/sizeof(float),
+        /*.store_ss =*/ verify ? (uint64_t) C*n_dst   : store->nb[2]/sizeof(float),
+    };
+
+    auto pipeline = ggml_metal_library_get_pipeline_ssm_conv_replay(lib);
+
+    ggml_metal_encoder_set_pipeline(enc, pipeline);
+    ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
+    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(hist), 1);
+    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(cols), 2);
+    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(x),    3);
+    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(w),    4);
+    ggml_metal_encoder_set_buffer  (enc, verify ? bid_ref2 : bid_store,  5);
+    ggml_metal_encoder_set_buffer  (enc, verify ? bid_ref  : bid_dst,    6);
+
+    const int nth = 128;
+
+    ggml_metal_encoder_dispatch_threadgroups(enc, (C + nth - 1)/nth, S, 1, nth, 1, 1);
+
+    if (verify) {
+        static bool said = false;
+        if (!said) {
+            said = true;
+            GGML_LOG_WARN("%s: GGML_METAL_SSM_REPLAY_VERIFY: the fused replay conv is checked bit for bit against the "
+                    "unfused nodes (a difference turns the output into NaN)\n", __func__);
+        }
+
+        // the fused kernel ran first because the plain store overwrites the window it reads
+        ggml_metal_op_concurrency_reset(ctx);
+        ggml_metal_op_get_rows(ctx, idx + 0);
+        ggml_metal_op_concurrency_reset(ctx);
+        ggml_metal_op_concat(ctx, idx + 1);
+        ggml_metal_op_concurrency_reset(ctx);
+        ggml_metal_op_cpy(ctx, idx + 2);
+        ggml_metal_op_concurrency_reset(ctx);
+        ggml_metal_op_cpy(ctx, idx + 3);
+        ggml_metal_op_concurrency_reset(ctx);
+        if (ggml_metal_op_ssm_conv(ctx, idx + 4) == 1) {
+            ggml_metal_op_concurrency_reset(ctx);
+            ggml_metal_op_unary(ctx, idx + 5);
+        }
+        ggml_metal_op_concurrency_reset(ctx);
+
+        auto pipeline_cmp = ggml_metal_library_get_pipeline_by_name(lib, "kernel_cmp_bits_u32");
+
+        const int nth_cmp = std::min(ggml_metal_pipeline_max_theads_per_threadgroup(pipeline_cmp), 256);
+
+        ggml_metal_kargs_cmp_bits a1 = { (int32_t) ggml_nelements(silu) };
+
+        ggml_metal_encoder_set_pipeline(enc, pipeline_cmp);
+        ggml_metal_encoder_set_bytes   (enc, &a1, sizeof(a1), 0);
+        ggml_metal_encoder_set_buffer  (enc, bid_dst, 1);
+        ggml_metal_encoder_set_buffer  (enc, bid_ref, 2);
+        ggml_metal_encoder_dispatch_threadgroups(enc, 1, 1, 1, nth_cmp, 1, 1);
+
+        // the stored columns of each seq are next to each other (store->nb[1] == C floats)
+        ggml_metal_kargs_cmp_bits a2 = { C*n_dst };
+        for (int32_t s = 0; s < S; ++s) {
+            ggml_metal_buffer_id bs = bid_store;
+            ggml_metal_buffer_id br = bid_ref2;
+            bs.offs += s*store->nb[2];
+            br.offs += (size_t) s*C*n_dst*sizeof(float);
+
+            ggml_metal_encoder_set_bytes   (enc, &a2, sizeof(a2), 0);
+            ggml_metal_encoder_set_buffer  (enc, bs, 1);
+            ggml_metal_encoder_set_buffer  (enc, br, 2);
+            ggml_metal_encoder_dispatch_threadgroups(enc, 1, 1, 1, nth_cmp, 1, 1);
+        }
+
+        ggml_metal_op_concurrency_reset(ctx);
+    }
+
+    if (ggml_metal_fusion_info_debug(ctx->finfo) > 1) {
+        GGML_LOG_DEBUG("%s: fuse: GET_ROWS + CONCAT + CPY + CONT + SSM_CONV + UNARY\n", __func__);
     }
 
     return n_fuse;
