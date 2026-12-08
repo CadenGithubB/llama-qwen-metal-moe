@@ -6407,9 +6407,11 @@ struct test_ssm_conv_state : public test_case {
     const int64_t C, Ts, S;
     const bool    replay;
     const bool    keep; // replay: store the new columns behind the window, else only the last window
+    const int64_t n_pend;   // replay: pending columns of the history row (n_rs_seq + 1)
+    const bool    in_place; // replay: read the window from the rows that are stored to (else from another tensor)
 
     static constexpr int64_t n_conv = 3;
-    static constexpr int64_t n_hist = n_conv + 4;
+    const int64_t n_hist;
 
     std::vector<ggml_tensor *> verify;
 
@@ -6422,11 +6424,15 @@ struct test_ssm_conv_state : public test_case {
     std::vector<ggml_tensor *> fusion_test_nodes() override { return verify; }
 
     std::string vars() override {
-        return VARS_TO_STR5(C, Ts, S, replay, keep);
+        if (n_pend == 4 && in_place) {
+            return VARS_TO_STR5(C, Ts, S, replay, keep);
+        }
+        return VARS_TO_STR7(C, Ts, S, replay, keep, n_pend, in_place);
     }
 
-    test_ssm_conv_state(int64_t C = 1024, int64_t Ts = 4, int64_t S = 1, bool replay = true, bool keep = true)
-        : C(C), Ts(Ts), S(S), replay(replay), keep(keep) {}
+    test_ssm_conv_state(int64_t C = 1024, int64_t Ts = 4, int64_t S = 1, bool replay = true, bool keep = true,
+            int64_t n_pend = 4, bool in_place = true)
+        : C(C), Ts(Ts), S(S), replay(replay), keep(keep), n_pend(n_pend), in_place(in_place), n_hist(n_conv + n_pend) {}
 
     void initialize_tensors(ggml_context * ctx) override {
         for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != NULL; t = ggml_get_next_tensor(ctx, t)) {
@@ -6463,6 +6469,11 @@ struct test_ssm_conv_state : public test_case {
         ggml_tensor * st;
         if (replay) {
             ggml_tensor * cols = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, n_conv, S);
+            if (!in_place) {
+                // the window comes from other rows (rollback snapshots): not fused on Metal
+                ggml_tensor * other = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, C*n_cols, S);
+                rows = ggml_view_2d(ctx, other, C*n_cols, S, other->nb[1], 0);
+            }
             ggml_tensor * hist = ggml_reshape_3d(ctx, rows, C, n_hist, S);
             ggml_tensor * cat  = ggml_concat(ctx, ggml_get_rows(ctx, hist, cols), x, 1);
 
@@ -16406,6 +16417,22 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     }
     test_cases.emplace_back(new test_ssm_conv_state(10240, 1, 1, false, false));
     test_cases.emplace_back(new test_ssm_conv_state(256,   3, 5, false, false));
+
+    // M1 fork: replay conv fusion on Metal (GGML_METAL_SSM_REPLAY_OFF / _VERIFY): channel counts, 1..8 and 32 new
+    // columns, both store forms; 33 new columns and a window read from other rows are not fused
+    for (int64_t C : { 64, 1000, 6144, 8192 }) {
+        for (int64_t Ts : { 1, 2, 3, 4, 5, 6, 7, 8, 32 }) {
+            for (bool keep : { true, false }) {
+                const int64_t n_pend = keep ? std::max<int64_t>(4, Ts) : 4;
+                test_cases.emplace_back(new test_ssm_conv_state(C, Ts, 1, true, keep, n_pend, true));
+            }
+        }
+    }
+    test_cases.emplace_back(new test_ssm_conv_state(6144, 4, 3, true, true,  4, true));
+    test_cases.emplace_back(new test_ssm_conv_state(6144, 4, 3, true, false, 4, true));
+    test_cases.emplace_back(new test_ssm_conv_state(1000, 33, 1, true, false, 4, true));
+    test_cases.emplace_back(new test_ssm_conv_state(6144, 4, 1, true, true,  4, false));
+    test_cases.emplace_back(new test_ssm_conv_state(6144, 1, 2, true, false, 4, false));
 
     // gdn + its inputs + the stores fusion; with replay and 5 tokens, or without it and 65 tokens, it is not fused
     test_cases.emplace_back(new test_gdn_prologue(2,  2,  4, 1, true,  true,  false));
