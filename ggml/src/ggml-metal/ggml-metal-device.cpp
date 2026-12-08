@@ -1508,6 +1508,30 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id(ggml_m
     return res;
 }
 
+// M1 fork: true when kernel_mul_mv_id is compiled with the shape of this call as constants (Q4_K and Q6_K experts).
+// GGML_METAL_MVID_FC_OFF=1 turns it off: the kernel then reads the shape from its arguments, as upstream does.
+bool ggml_metal_library_mul_mv_id_fc(const ggml_tensor * op) {
+    static const bool fc_off = getenv("GGML_METAL_MVID_FC_OFF") != nullptr;
+    if (fc_off) {
+        return false;
+    }
+    if (op->src[0]->type != GGML_TYPE_Q4_K && op->src[0]->type != GGML_TYPE_Q6_K) {
+        return false;
+    }
+    // every constant must be positive and fit an int
+    const int64_t lim = 1 << 30;
+    const int64_t v[10] = {
+        op->src[2]->ne[0], op->src[1]->ne[1], op->src[0]->ne[0], (int64_t) op->src[0]->nb[1], op->ne[0],
+        (int64_t) op->src[0]->nb[2], (int64_t) op->src[1]->nb[1], (int64_t) op->src[1]->nb[2], (int64_t) op->src[2]->nb[1], op->ne[1],
+    };
+    for (int i = 0; i < 10; ++i) {
+        if (v[i] <= 0 || v[i] >= lim) {
+            return false;
+        }
+    }
+    return true;
+}
+
 ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id(ggml_metal_library_t lib, const ggml_tensor * op) {
     return ggml_metal_library_get_pipeline_mul_mv_id_mode(lib, op, 0);
 }
@@ -1733,8 +1757,30 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id_mode(g
             }
     };
 
+    // M1 fork: shape constants of this call (mode 0 and mode 3; mode 3 is the comparing form of the self-check).
+    // Mode 1 (upstream kernel) and mode 2 (self-check of the 512-column kernel) never get them.
+    const bool fc_on     = (mode == 0 || mode == 3) && ggml_metal_library_mul_mv_id_fc(op);
+    const bool fc_verify = fc_on && mode == 3;
+    const int fc[10] = {
+        (int) op->src[2]->ne[0], // ids per token
+        (int) op->src[1]->ne[1], // inputs per token (1 = one input for all its experts)
+        (int) op->src[0]->ne[0], // columns
+        (int) op->src[0]->nb[1], // bytes per row
+        (int) op->ne[0],         // rows
+        (int) op->src[0]->nb[2], // bytes per expert
+        (int) op->src[1]->nb[1],
+        (int) op->src[1]->nb[2],
+        (int) op->src[2]->nb[1],
+        (int) op->ne[1],
+    };
+
     snprintf(base, 256, "kernel_mul_mv_id_%s_%s%s", ggml_type_name(tsrc0), ggml_type_name(tsrc1), suffix);
-    snprintf(name, 256, "%s_nsg=%d_split=%d%s", base, nsg, split, h2_verify ? "_verify=1" : "");
+    if (fc_on) {
+        snprintf(name, 256, "%s_nsg=%d_split=%d_fc=%d_%d_%d_%d_%d_%d_%d_%d_%d_%d%s", base, nsg, split,
+                 fc[0], fc[1], fc[2], fc[3], fc[4], fc[5], fc[6], fc[7], fc[8], fc[9], fc_verify ? "_fcverify=1" : "");
+    } else {
+        snprintf(name, 256, "%s_nsg=%d_split=%d%s", base, nsg, split, h2_verify ? "_verify=1" : "");
+    }
 
     ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
     if (!res.pipeline) {
@@ -1747,6 +1793,14 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id_mode(g
         ggml_metal_cv_set_bool (cv, split, FC_MUL_MV + 5);
         if (h2_verify) {
             ggml_metal_cv_set_bool(cv, true, FC_MUL_MV + 6);
+        }
+        if (fc_on) {
+            for (int i = 0; i < 10; ++i) {
+                ggml_metal_cv_set_int32(cv, fc[i], FC_MUL_MV + 40 + i);
+            }
+            if (fc_verify) {
+                ggml_metal_cv_set_bool(cv, true, FC_MUL_MV + 50);
+            }
         }
 
         res = ggml_metal_library_compile_pipeline(lib, base, name, cv);

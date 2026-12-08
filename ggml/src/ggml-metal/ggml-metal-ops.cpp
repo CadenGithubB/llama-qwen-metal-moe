@@ -3907,6 +3907,19 @@ static int ggml_metal_op_mul_mat_id_impl(ggml_metal_op_t ctx, int idx) {
                 pipelines[n_pipelines++] = p_new;
             }
         }
+        // M1 fork: self-check of the shape constants (GGML_METAL_MVID_FC_VERIFY): run the upstream kernel, then the
+        // kernel with the constants in its comparing form, which turns any element that differs into NaN
+        static const bool fc_verify = getenv("GGML_METAL_MVID_FC_VERIFY") != nullptr;
+        if (n_pipelines == 0 && fc_verify && ggml_metal_library_mul_mv_id_fc(op)) {
+            pipelines[n_pipelines++] = ggml_metal_library_get_pipeline_mul_mv_id_mode(lib, op, 1);
+            pipelines[n_pipelines++] = ggml_metal_library_get_pipeline_mul_mv_id_mode(lib, op, 3);
+
+            // say once that the self-check has something to check (tools that show only warnings can see it)
+            static std::atomic<bool> fc_said(false);
+            if (!fc_said.exchange(true)) {
+                GGML_LOG_WARN("%s: expert kernel shape-constant self-check is running (the kernel with constants is in use)\n", __func__);
+            }
+        }
         if (n_pipelines == 0) {
             pipelines[n_pipelines++] = ggml_metal_library_get_pipeline_mul_mv_id(lib, op);
         }

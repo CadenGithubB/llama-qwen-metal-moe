@@ -3847,6 +3847,34 @@ void mmv_fn(
 
 typedef decltype(mmv_fn<kernel_mul_mv_t_t_disp<half, half, ggml_metal_kargs_mul_mv>>) mul_mv_disp_fn_t;
 
+// M1 fork: the shape of a kernel_mul_mv_id call as function constants (not set, or 0: read it from args, as upstream).
+// Every GPU thread of this kernel starts with index arithmetic on the shape: a division and a remainder by the number
+// of ids per token, a remainder by the number of inputs per token, and several 64-bit products. With the shape
+// known when the pipeline is compiled these become shifts and constants. Only integer index arithmetic changes;
+// the mat-vec function gets the same pointers and the same argument values.
+constant int FC_mul_mv_id_nei0_ [[function_constant(FC_MUL_MV + 40)]]; // ids per token
+constant int FC_mul_mv_id_ne11_ [[function_constant(FC_MUL_MV + 41)]]; // inputs per token
+constant int FC_mul_mv_id_ne00_ [[function_constant(FC_MUL_MV + 42)]]; // columns
+constant int FC_mul_mv_id_nb01_ [[function_constant(FC_MUL_MV + 43)]]; // bytes per row
+constant int FC_mul_mv_id_ne0_  [[function_constant(FC_MUL_MV + 44)]]; // rows
+constant int FC_mul_mv_id_nb02_ [[function_constant(FC_MUL_MV + 45)]]; // bytes per expert
+constant int FC_mul_mv_id_nb11_ [[function_constant(FC_MUL_MV + 46)]];
+constant int FC_mul_mv_id_nb12_ [[function_constant(FC_MUL_MV + 47)]];
+constant int FC_mul_mv_id_nbi1_ [[function_constant(FC_MUL_MV + 48)]];
+constant int FC_mul_mv_id_ne1_  [[function_constant(FC_MUL_MV + 49)]];
+constant bool FC_mul_mv_id_verify_ [[function_constant(FC_MUL_MV + 50)]];
+constant int FC_mul_mv_id_nei0 = is_function_constant_defined(FC_mul_mv_id_nei0_) ? FC_mul_mv_id_nei0_ : 0;
+constant int FC_mul_mv_id_ne11 = is_function_constant_defined(FC_mul_mv_id_ne11_) ? FC_mul_mv_id_ne11_ : 0;
+constant int FC_mul_mv_id_ne00 = is_function_constant_defined(FC_mul_mv_id_ne00_) ? FC_mul_mv_id_ne00_ : 0;
+constant int FC_mul_mv_id_nb01 = is_function_constant_defined(FC_mul_mv_id_nb01_) ? FC_mul_mv_id_nb01_ : 0;
+constant int FC_mul_mv_id_ne0  = is_function_constant_defined(FC_mul_mv_id_ne0_)  ? FC_mul_mv_id_ne0_  : 0;
+constant int FC_mul_mv_id_nb02 = is_function_constant_defined(FC_mul_mv_id_nb02_) ? FC_mul_mv_id_nb02_ : 0;
+constant int FC_mul_mv_id_nb11 = is_function_constant_defined(FC_mul_mv_id_nb11_) ? FC_mul_mv_id_nb11_ : 0;
+constant int FC_mul_mv_id_nb12 = is_function_constant_defined(FC_mul_mv_id_nb12_) ? FC_mul_mv_id_nb12_ : 0;
+constant int FC_mul_mv_id_nbi1 = is_function_constant_defined(FC_mul_mv_id_nbi1_) ? FC_mul_mv_id_nbi1_ : 0;
+constant int FC_mul_mv_id_ne1  = is_function_constant_defined(FC_mul_mv_id_ne1_)  ? FC_mul_mv_id_ne1_  : 0;
+constant bool FC_mul_mv_id_verify = is_function_constant_defined(FC_mul_mv_id_verify_) ? FC_mul_mv_id_verify_ : false;
+
 template<mul_mv_disp_fn_t disp_fn>
 kernel void kernel_mul_mv_id(
         constant ggml_metal_kargs_mul_mv_id & args,
@@ -3860,54 +3888,79 @@ kernel void kernel_mul_mv_id(
         ushort tiisg[[thread_index_in_simdgroup]],
         ushort sgitg[[simdgroup_index_in_threadgroup]],
         ushort3 ntg [[threads_per_threadgroup]]) {
-    const int iid1 = tgpig.z/args.nei0;
-    const int idx  = tgpig.z%args.nei0;
+    // M1 fork: the shape, from the function constants when the host set them (all ten together), else from args
+    const int      c_nei0 = FC_mul_mv_id_nei0 > 0 ? FC_mul_mv_id_nei0 : args.nei0;
+    const int      c_ne11 = FC_mul_mv_id_ne11 > 0 ? FC_mul_mv_id_ne11 : args.ne11;
+    const int      c_ne00 = FC_mul_mv_id_ne00 > 0 ? FC_mul_mv_id_ne00 : args.ne00;
+    const uint64_t c_nb01 = FC_mul_mv_id_nb01 > 0 ? (uint64_t) FC_mul_mv_id_nb01 : args.nb01;
+    const int      c_ne0  = FC_mul_mv_id_ne0  > 0 ? FC_mul_mv_id_ne0  : args.ne0;
+    const uint64_t c_nb02 = FC_mul_mv_id_nb02 > 0 ? (uint64_t) FC_mul_mv_id_nb02 : args.nb02;
+    const uint64_t c_nb11 = FC_mul_mv_id_nb11 > 0 ? (uint64_t) FC_mul_mv_id_nb11 : args.nb11;
+    const uint64_t c_nb12 = FC_mul_mv_id_nb12 > 0 ? (uint64_t) FC_mul_mv_id_nb12 : args.nb12;
+    const uint64_t c_nbi1 = FC_mul_mv_id_nbi1 > 0 ? (uint64_t) FC_mul_mv_id_nbi1 : args.nbi1;
+    const int      c_ne1  = FC_mul_mv_id_ne1  > 0 ? FC_mul_mv_id_ne1  : args.ne1;
+
+    const int iid1 = tgpig.z/c_nei0;
+    const int idx  = tgpig.z%c_nei0;
 
     tgpig.z = 0;
 
-    const int32_t i02 = ((device const int32_t *) (ids + iid1*args.nbi1))[idx];
+    const int32_t i02 = ((device const int32_t *) (ids + iid1*c_nbi1))[idx];
 
-    const int64_t i11 = idx % args.ne11;
+    const int64_t i11 = idx % c_ne11;
     const int64_t i12 = iid1;
 
     const int64_t i1 = idx;
     const int64_t i2 = i12;
 
-    device char * dst_cur = dst + (i1*args.ne0 + i2*args.ne1*args.ne0)*sizeof(float);
+    device char * dst_cur = dst + (i1*c_ne0 + i2*c_ne1*c_ne0)*sizeof(float);
 
     if (i02 == -1) {
         device float * dst_f32 = (device float *) dst_cur;
         const ushort nth = ntg.x*ntg.y*ntg.z;
-        for (int i0 = tiitg; i0 < args.ne0; i0 += nth) {
+        for (int i0 = tiitg; i0 < c_ne0; i0 += nth) {
             dst_f32[i0] = 0.0f;
         }
         return;
     }
 
-    device const char * src0_cur = src0s + i02*args.nb02;
-    device const char * src1_cur = src1  + i11*args.nb11 + i12*args.nb12;
+    device const char * src0_cur = src0s + i02*c_nb02;
+    device const char * src1_cur = src1  + i11*c_nb11 + i12*c_nb12;
 
     ggml_metal_kargs_mul_mv args0 = {
-        /*.ne00 =*/ args.ne00,
+        /*.ne00 =*/ c_ne00,
         /*.ne01 =*/ args.ne01,
         /*.ne02 =*/ 1, // args.ne02,
         /*.nb00 =*/ args.nb00,
-        /*.nb01 =*/ args.nb01,
-        /*.nb02 =*/ args.nb02,
-        /*.nb03 =*/ args.nb02, // args.ne02 == 1
+        /*.nb01 =*/ c_nb01,
+        /*.nb02 =*/ c_nb02,
+        /*.nb03 =*/ c_nb02, // args.ne02 == 1
         /*.ne10 =*/ args.ne10,
         /*.ne11 =*/ 1, // args.ne11,
         /*.ne12 =*/ 1, // args.ne12,
         /*.nb10 =*/ args.nb10,
-        /*.nb11 =*/ args.nb11,
-        /*.nb12 =*/ args.nb12,
-        /*.nb13 =*/ args.nb12, // ne12 == 1
-        /*.ne0  =*/ args.ne0,
+        /*.nb11 =*/ c_nb11,
+        /*.nb12 =*/ c_nb12,
+        /*.nb13 =*/ c_nb12, // ne12 == 1
+        /*.ne0  =*/ c_ne0,
         /*.ne1  =*/ 1, // args.ne1,
         /*.nr0  =*/ args.nr0,
         /*.r2   =*/ 1,
         /*.r3   =*/ 1,
     };
+
+    // M1 fork: self-check (Q4_K and Q6_K kernels only: one threadgroup writes rows tgpig.x*rows_tg .. + rows_tg - 1
+    // of this pair). dst holds the result of the upstream kernel: keep it, run the mat-vec, then put NaN wherever a
+    // bit differs.
+    const int rows_tg = args.nr0*FC_mul_mv_nsg;
+    const int row_v   = tgpig.x*rows_tg + tiitg;
+    float v_ref = 0.0f;
+    if (FC_mul_mv_id_verify) {
+        if (tiitg < rows_tg && row_v < c_ne0) {
+            v_ref = ((device const float *) dst_cur)[row_v];
+        }
+        threadgroup_barrier(mem_flags::mem_device);
+    }
 
     disp_fn(
         args0,
@@ -3919,6 +3972,16 @@ kernel void kernel_mul_mv_id(
         tiitg,
         tiisg,
         sgitg);
+
+    if (FC_mul_mv_id_verify) {
+        threadgroup_barrier(mem_flags::mem_device);
+        if (tiitg < rows_tg && row_v < c_ne0) {
+            device float * d = (device float *) dst_cur;
+            if (as_type<uint>(d[row_v]) != as_type<uint>(v_ref)) {
+                d[row_v] = as_type<float>(0x7fc00000u);
+            }
+        }
+    }
 }
 
 typedef decltype(kernel_mul_mv_id<mmv_fn<kernel_mul_mv_t_t_disp<float, float>>>) kernel_mul_mv_id_t;
