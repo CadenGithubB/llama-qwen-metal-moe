@@ -1518,6 +1518,13 @@ bool ggml_metal_library_mul_mv_id_fc(const ggml_tensor * op) {
     if (op->src[0]->type != GGML_TYPE_Q4_K && op->src[0]->type != GGML_TYPE_Q6_K) {
         return false;
     }
+    // Q4_K with more columns than rows (2048 > 512 on the M1 Max): measured slower with the constants at 2-4 tokens
+    // (+3 to +5% per call, every round) and no better at 1 token, so it keeps the upstream kernel.
+    // GGML_METAL_MVID_FC_ALL=1 gives every Q4_K shape the constants again (to measure).
+    static const bool fc_all = getenv("GGML_METAL_MVID_FC_ALL") != nullptr;
+    if (!fc_all && op->src[0]->type == GGML_TYPE_Q4_K && op->src[0]->ne[0] > op->ne[0]) {
+        return false;
+    }
     // every constant must be positive and fit an int
     const int64_t lim = 1 << 30;
     const int64_t v[10] = {
