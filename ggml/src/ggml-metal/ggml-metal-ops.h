@@ -55,6 +55,7 @@ bool ggml_metal_op_top_k_use_radix(const struct ggml_tensor * op);
 size_t ggml_metal_op_top_k_extra(const struct ggml_tensor * op);
 size_t ggml_metal_op_scale_silu_extra(const struct ggml_tensor * op);
 size_t ggml_metal_op_ssm_conv_replay_extra(const struct ggml_tensor * op);
+size_t ggml_metal_op_kpool_mean_extra(const struct ggml_tensor * op);
 size_t ggml_metal_op_lightning_indexer_extra(const struct ggml_tensor * op);
 void ggml_metal_op_lightning_indexer_add_alloc_deps(void * user_data, void (*add_alloc_dep)(void *, struct ggml_tensor *, struct ggml_tensor *), struct ggml_cgraph * gf);
 

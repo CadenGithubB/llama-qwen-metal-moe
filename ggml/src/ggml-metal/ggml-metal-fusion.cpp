@@ -1006,6 +1006,127 @@ static bool ggml_metal_fusion_check_ssm_conv_replay(
     return ggml_can_fuse_subgraph_ext(gf, sub, 8, ops, outs, 2);
 }
 
+// M1 fork: switches of the k-pool mean fusion, read once
+bool ggml_metal_fusion_kpool_mean_off(void) {
+    static const bool off = getenv("GGML_METAL_KPOOL_MEAN_OFF") != nullptr;
+    return off;
+}
+
+bool ggml_metal_fusion_kpool_mean_verify(void) {
+    static const bool verify = !ggml_metal_fusion_kpool_mean_off() && getenv("GGML_METAL_KPOOL_MEAN_VERIFY") != nullptr;
+    return verify;
+}
+
+// M1 fork: mean of k cache rows (qwen4exp build_qsa_sel, the pooled indexer key):
+// GET_ROWS(f16 rows, idx) -> RESHAPE(ne0, k, n) -> slice 0: CONT, slice i: ADD(prev, slice i) -> SCALE
+// the reshape and the slices are empty nodes and are not in `nodes`. the kernel reads the f16 rows itself and
+// sums them in the same order, so the result is the same bits
+static bool ggml_metal_fusion_check_kpool_mean(
+        const ggml_metal_fusion       * fusion,
+        const ggml_tensor * const     * nodes,
+        const ggml_cgraph             * gf,
+        const int                     * node_idxs,
+              int                       idx,
+              ggml_metal_fusion_mode    mode) {
+    if (ggml_metal_fusion_kpool_mean_off()) {
+        return false;
+    }
+
+    const int n_ops = (int) fusion->ops.size();
+    const int k     = n_ops - 2;
+
+    const ggml_tensor * gr    = nodes[0];
+    const ggml_tensor * cont  = nodes[1];
+    const ggml_tensor * scale = nodes[n_ops - 1];
+    const ggml_tensor * rows  = gr->src[0];
+    const ggml_tensor * ids   = gr->src[1];
+
+    if (k < 2 || gr->type != GGML_TYPE_F32 || rows->type != GGML_TYPE_F16 || ids->type != GGML_TYPE_I32) {
+        return false;
+    }
+
+    const int64_t ne0 = rows->ne[0];
+    const int64_t n   = scale->ne[1];
+
+    // rows: 2-d f16, each row contiguous; ids: one flat list of k*n entries
+    if (rows->nb[0] != sizeof(ggml_fp16_t) || rows->ne[2] != 1 || rows->ne[3] != 1 ||
+        ids->nb[0] != sizeof(int32_t) || ids->ne[0] != k*n || ids->ne[1] != 1 || ids->ne[2] != 1 || ids->ne[3] != 1 ||
+        gr->ne[0] != ne0 || gr->ne[1] != k*n || gr->ne[2] != 1 || gr->ne[3] != 1 || !ggml_is_contiguous(gr) ||
+        n < 1 || ne0 < 1 || k*n*ne0 > INT32_MAX) {
+        return false;
+    }
+
+    const size_t row_f32 = ne0*sizeof(float);
+
+    // slice m of the gathered rows: ne0 x n floats, m*ne0 floats in, stride k*ne0 floats
+    const auto is_slice = [&](const ggml_tensor * v, int m) {
+        return v->op == GGML_OP_VIEW && v->view_src == gr && v->type == GGML_TYPE_F32 && v->view_offs == m*row_f32 &&
+            v->ne[0] == ne0 && v->ne[1] == n && v->ne[2] == 1 && v->ne[3] == 1 &&
+            v->nb[0] == sizeof(float) && v->nb[1] == k*row_f32;
+    };
+    const auto is_out = [&](const ggml_tensor * t) {
+        return t->type == GGML_TYPE_F32 && t->ne[0] == ne0 && t->ne[1] == n && t->ne[2] == 1 && t->ne[3] == 1 && ggml_is_contiguous(t);
+    };
+
+    if (!is_slice(cont->src[0], 0) || !is_out(cont)) {
+        return false;
+    }
+    for (int m = 1; m < k; ++m) {
+        const ggml_tensor * add = nodes[1 + m];
+        if (add->src[0] != nodes[m] || !is_slice(add->src[1], m) || !is_out(add)) {
+            return false;
+        }
+    }
+    // bias 0: then x*s + 0 rounds the same with or without a fused multiply-add
+    if (scale->src[0] != nodes[n_ops - 2] || !is_out(scale) || ggml_get_op_params_f32(scale, 1) != 0.0f) {
+        return false;
+    }
+
+    if (mode == GGML_METAL_FUSION_FULL) {
+        if (rows->data == nullptr || ids->data == nullptr) {
+            return false;
+        }
+    }
+
+    // the subgraph: the get_rows, the reshape(s) under the slices, the slices, the cont, the adds and the scale.
+    // all intermediates must have no other users
+    const int lo = node_idxs[idx];
+    const int hi = node_idxs[idx + n_ops - 1] + 1;
+
+    std::vector<int> sub;
+    for (int j = 0; j < n_ops; ++j) {
+        sub.push_back(node_idxs[idx + j]);
+    }
+    for (int m = 0; m < k; ++m) {
+        const ggml_tensor * v = m == 0 ? cont->src[0] : nodes[1 + m]->src[1];
+        // the views between the slice and the get_rows (the reshape)
+        for (const ggml_tensor * t = v; t != gr; t = t->src[0]) {
+            if (t == nullptr || !ggml_op_is_empty(t->op) || t->view_src != gr) {
+                return false;
+            }
+            const int i = ggml_metal_fusion_raw_idx(gf, t, lo, hi);
+            if (i < 0) {
+                return false;
+            }
+            if (std::find(sub.begin(), sub.end(), i) == sub.end()) {
+                sub.push_back(i);
+            }
+        }
+    }
+    std::sort(sub.begin(), sub.end());
+    if ((int) sub.size() > GGML_METAL_FUSION_MAX + 8) {
+        return false;
+    }
+
+    std::vector<ggml_op> ops;
+    for (int i : sub) {
+        ops.push_back(gf->nodes[i]->op);
+    }
+    const int outs[] = { node_idxs[idx + n_ops - 1] };
+
+    return ggml_can_fuse_subgraph_ext(gf, sub.data(), (int) sub.size(), ops.data(), outs, 1);
+}
+
 // gated delta net with its inputs (single gate, no replay), then the store of the state:
 // RMS_NORM -> SCALE (q), RMS_NORM -> SCALE (k), ADD(alpha, dt) -> SOFTPLUS -> MUL(a) -> RESHAPE (gate), SIGMOID (beta),
 // GATED_DELTA_NET -> CPY (see ggml_metal_fusion_check_gdn_cache)
@@ -1475,6 +1596,18 @@ static const std::vector<ggml_op> ops_gdn_prologue = {
     GGML_OP_UNARY, GGML_OP_GATED_DELTA_NET, GGML_OP_CPY
 };
 
+// M1 fork: k-pool mean, k = 2, 3, 4 (raw order: get_rows, reshape, slice 0, cont, then slice + add per member, scale)
+static const std::vector<ggml_op> ops_kpool_mean_2 = {
+    GGML_OP_GET_ROWS, GGML_OP_RESHAPE, GGML_OP_VIEW, GGML_OP_CONT, GGML_OP_VIEW, GGML_OP_ADD, GGML_OP_SCALE
+};
+static const std::vector<ggml_op> ops_kpool_mean_3 = {
+    GGML_OP_GET_ROWS, GGML_OP_RESHAPE, GGML_OP_VIEW, GGML_OP_CONT, GGML_OP_VIEW, GGML_OP_ADD, GGML_OP_VIEW, GGML_OP_ADD, GGML_OP_SCALE
+};
+static const std::vector<ggml_op> ops_kpool_mean_4 = {
+    GGML_OP_GET_ROWS, GGML_OP_RESHAPE, GGML_OP_VIEW, GGML_OP_CONT, GGML_OP_VIEW, GGML_OP_ADD, GGML_OP_VIEW, GGML_OP_ADD,
+    GGML_OP_VIEW, GGML_OP_ADD, GGML_OP_SCALE
+};
+
 static const std::vector<ggml_metal_fusion> ggml_metal_fusions = {
     { GGML_METAL_FUSION_NORM_MUL,     ops_norm_mul,         {}, false, ggml_metal_fusion_check_norm },
     { GGML_METAL_FUSION_NORM_MUL_ADD, ops_norm_mul_add,     {}, false, ggml_metal_fusion_check_norm },
@@ -1531,6 +1664,10 @@ static const std::vector<ggml_metal_fusion> ggml_metal_fusions = {
     { GGML_METAL_FUSION_GDN_PROLOGUE,   ops_gdn_prologue,   {8}, true, ggml_metal_fusion_check_gdn_prologue },
     { GGML_METAL_FUSION_SSM_CONV_REPLAY, ops_ssm_conv_replay, {2}, true, ggml_metal_fusion_check_ssm_conv_replay },
 
+    { GGML_METAL_FUSION_KPOOL_MEAN, ops_kpool_mean_2, {}, true, ggml_metal_fusion_check_kpool_mean },
+    { GGML_METAL_FUSION_KPOOL_MEAN, ops_kpool_mean_3, {}, true, ggml_metal_fusion_check_kpool_mean },
+    { GGML_METAL_FUSION_KPOOL_MEAN, ops_kpool_mean_4, {}, true, ggml_metal_fusion_check_kpool_mean },
+
     { GGML_METAL_FUSION_MUL_MV_POST, ops_mul_mv_post, {1}, true, ggml_metal_fusion_check_mul_mv_post },
 };
 
@@ -1586,6 +1723,9 @@ void ggml_metal_fusion_add_alloc_deps(
                 continue;
             }
             if (fusion.id == GGML_METAL_FUSION_MUL_MV_POST && ggml_metal_fusion_mul_mv_post_off()) {
+                continue; // M1 fork: off switch, keep the upstream alloc deps
+            }
+            if (fusion.id == GGML_METAL_FUSION_KPOOL_MEAN && ggml_metal_fusion_kpool_mean_off()) {
                 continue; // M1 fork: off switch, keep the upstream alloc deps
             }
             if (ggml_metal_fusion_match_raw_pattern(gf, i, fusion.ops_all)) {

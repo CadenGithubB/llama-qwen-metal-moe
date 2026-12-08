@@ -198,6 +198,7 @@ static bool ggml_metal_op_concurrency_add(ggml_metal_op_t ctx, const ggml_tensor
 static int ggml_metal_op_gdn_prologue  (ggml_metal_op_t ctx, int idx, int n_fuse);
 static int ggml_metal_op_ssm_conv_state(ggml_metal_op_t ctx, int idx, int n_fuse);
 static int ggml_metal_op_ssm_conv_replay(ggml_metal_op_t ctx, int idx, int n_fuse);
+static int ggml_metal_op_kpool_mean    (ggml_metal_op_t ctx, int idx, const ggml_metal_fusion * fusion, int n_fuse);
 
 static int ggml_metal_op_encode_impl(ggml_metal_op_t ctx, int idx) {
     struct ggml_tensor * node = ctx->node(idx);
@@ -320,6 +321,10 @@ static int ggml_metal_op_encode_impl(ggml_metal_op_t ctx, int idx) {
             ctx->count_fusions(fusion);
         } else if (id == GGML_METAL_FUSION_GDN_PROLOGUE) {
             n_fuse  = ggml_metal_op_gdn_prologue(ctx, idx, n);
+            encoded = true;
+            ctx->count_fusions(fusion);
+        } else if (id == GGML_METAL_FUSION_KPOOL_MEAN) {
+            n_fuse  = ggml_metal_op_kpool_mean(ctx, idx, fusion, n);
             encoded = true;
             ctx->count_fusions(fusion);
         }
@@ -2787,6 +2792,124 @@ static int ggml_metal_op_ssm_conv_replay(ggml_metal_op_t ctx, int idx, int n_fus
 
     if (ggml_metal_fusion_info_debug(ctx->finfo) > 1) {
         GGML_LOG_DEBUG("%s: fuse: GET_ROWS + CONCAT + CPY + CONT + SSM_CONV + UNARY\n", __func__);
+    }
+
+    return n_fuse;
+}
+
+// M1 fork: the node is part of a k-pool mean chain (cont of slice 0 of an f16 get_rows, the adds after it, the scale)
+static bool ggml_metal_op_kpool_mean_chain(const ggml_tensor * op) {
+    const ggml_tensor * t = op;
+    if (t->op == GGML_OP_SCALE) {
+        t = t->src[0];
+    }
+    for (int i = 0; i < 8 && t != nullptr && t->op == GGML_OP_ADD; ++i) {
+        t = t->src[0];
+    }
+    if (t == nullptr || t->op != GGML_OP_CONT || t->type != GGML_TYPE_F32) {
+        return false;
+    }
+    const ggml_tensor * v = t->src[0];
+    return v != nullptr && v->op == GGML_OP_VIEW && v->view_src != nullptr && v->view_src->op == GGML_OP_GET_ROWS &&
+        v->view_src->src[0]->type == GGML_TYPE_F16;
+}
+
+// M1 fork: self-check only (GGML_METAL_KPOOL_MEAN_VERIFY): room after the scale output for the fused kernel's result
+// the cont and the adds get the same room: the allocator may put the next node in place over them, and then
+// needs them to be as large
+size_t ggml_metal_op_kpool_mean_extra(const ggml_tensor * op) {
+    if (!ggml_metal_fusion_kpool_mean_verify()) {
+        return 0;
+    }
+    if ((op->op != GGML_OP_SCALE && op->op != GGML_OP_ADD && op->op != GGML_OP_CONT) || op->type != GGML_TYPE_F32 ||
+        !ggml_metal_op_kpool_mean_chain(op)) {
+        return 0;
+    }
+    const size_t n = GGML_PAD(ggml_nbytes(op), 16);
+    return (n - ggml_nbytes(op)) + n; // [pad][fused copy]
+}
+
+// M1 fork: GGML_METAL_FUSION_KPOOL_MEAN: GET_ROWS + CONT + ADD x (k-1) + SCALE in one kernel
+// idx is the GET_ROWS, then the cont, the adds and the scale
+static int ggml_metal_op_kpool_mean(ggml_metal_op_t ctx, int idx, const ggml_metal_fusion * fusion, int n_fuse) {
+    GGML_UNUSED(fusion);
+    GGML_ASSERT(n_fuse >= 4);
+
+    const ggml_tensor * gr    = ctx->node(idx);
+    const ggml_tensor * scale = ctx->node(idx + n_fuse - 1);
+
+    ggml_metal_library_t lib = ctx->lib;
+    ggml_metal_encoder_t enc = ctx->enc;
+
+    const int32_t k   = n_fuse - 2;
+    const int32_t ne0 = (int32_t) scale->ne[0];
+    const int32_t n   = (int32_t) ggml_nelements(scale);
+
+    const bool verify = ggml_metal_op_kpool_mean_extra(scale) > 0;
+
+    // self-check: the fused kernel writes to the room after the scale output, the plain nodes write the real output
+    ggml_metal_buffer_id bid_dst = ggml_metal_get_buffer_id(scale);
+    ggml_metal_buffer_id bid_ref = bid_dst;
+    bid_ref.offs += GGML_PAD(ggml_nbytes(scale), 16);
+
+    ggml_metal_kargs_kpool_mean args = {
+        /*.ne0   =*/ ne0,
+        /*.k     =*/ k,
+        /*.n     =*/ n,
+        /*.nb01  =*/ gr->src[0]->nb[1],
+        /*.scale =*/ ggml_get_op_params_f32(scale, 0),
+        /*.bias  =*/ ggml_get_op_params_f32(scale, 1),
+    };
+
+    auto pipeline = ggml_metal_library_get_pipeline_by_name(lib, "kernel_kpool_mean_f16");
+
+    ggml_metal_encoder_set_pipeline(enc, pipeline);
+    ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
+    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(gr->src[0]), 1);
+    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(gr->src[1]), 2);
+    ggml_metal_encoder_set_buffer  (enc, verify ? bid_ref : bid_dst,          3);
+
+    const int nth = std::min(256, n);
+
+    ggml_metal_encoder_dispatch_threadgroups(enc, (n + nth - 1)/nth, 1, 1, nth, 1, 1);
+
+    if (verify) {
+        static bool said = false;
+        if (!said) {
+            said = true;
+            GGML_LOG_WARN("%s: GGML_METAL_KPOOL_MEAN_VERIFY: the fused k-pool mean is checked bit for bit against the "
+                    "unfused nodes (a difference turns the output into NaN)\n", __func__);
+        }
+
+        ggml_metal_op_concurrency_reset(ctx);
+        ggml_metal_op_get_rows(ctx, idx + 0);
+        ggml_metal_op_concurrency_reset(ctx);
+        ggml_metal_op_cpy(ctx, idx + 1);
+        ggml_metal_op_concurrency_reset(ctx);
+        for (int i = idx + 2; i < idx + n_fuse - 1;) {
+            i += ggml_metal_op_bin(ctx, i); // may run the adds as one fused chain, as the plain path does
+            ggml_metal_op_concurrency_reset(ctx);
+        }
+        ggml_metal_op_unary(ctx, idx + n_fuse - 1);
+        ggml_metal_op_concurrency_reset(ctx);
+
+        auto pipeline_cmp = ggml_metal_library_get_pipeline_by_name(lib, "kernel_cmp_bits_u32");
+
+        const int nth_cmp = std::min(ggml_metal_pipeline_max_theads_per_threadgroup(pipeline_cmp), 256);
+
+        ggml_metal_kargs_cmp_bits a1 = { n };
+
+        ggml_metal_encoder_set_pipeline(enc, pipeline_cmp);
+        ggml_metal_encoder_set_bytes   (enc, &a1, sizeof(a1), 0);
+        ggml_metal_encoder_set_buffer  (enc, bid_dst, 1);
+        ggml_metal_encoder_set_buffer  (enc, bid_ref, 2);
+        ggml_metal_encoder_dispatch_threadgroups(enc, 1, 1, 1, nth_cmp, 1, 1);
+
+        ggml_metal_op_concurrency_reset(ctx);
+    }
+
+    if (ggml_metal_fusion_info_debug(ctx->finfo) > 1) {
+        GGML_LOG_DEBUG("%s: fuse: GET_ROWS + CONT + ADD x %d + SCALE\n", __func__, k - 1);
     }
 
     return n_fuse;

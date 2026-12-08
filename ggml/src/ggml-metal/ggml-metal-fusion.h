@@ -48,6 +48,7 @@ typedef enum ggml_metal_fusion_id {
     GGML_METAL_FUSION_GDN_PROLOGUE,   // q/k RMS_NORM + SCALE, gate ADD + SOFTPLUS + MUL, beta SIGMOID, GATED_DELTA_NET + CPY
     GGML_METAL_FUSION_MUL_MV_POST,    // M1 fork: MUL_MAT (q8_0 mat-vec) + SCALE + VIEW + UNARY (silu): scale and silu applied in the store
     GGML_METAL_FUSION_SSM_CONV_REPLAY, // M1 fork: GET_ROWS + CONCAT + CPY + CONT + SSM_CONV + UNARY (silu): conv state with replay (MTP)
+    GGML_METAL_FUSION_KPOOL_MEAN,      // M1 fork: GET_ROWS (f16 rows) + CONT + ADD x (k-1) + SCALE: mean of k cache rows (k-pool indexer key)
 } ggml_metal_fusion_id;
 
 struct ggml_metal_fusion; // defined in ggml-metal-fusion.cpp
@@ -73,6 +74,10 @@ void ggml_metal_fusion_add_alloc_deps(
 // M1 fork: switches of the replay conv fusion, read once (GGML_METAL_SSM_REPLAY_OFF, GGML_METAL_SSM_REPLAY_VERIFY)
 bool ggml_metal_fusion_ssm_replay_off(void);
 bool ggml_metal_fusion_ssm_replay_verify(void);
+
+// M1 fork: switches of the k-pool mean fusion, read once (GGML_METAL_KPOOL_MEAN_OFF, GGML_METAL_KPOOL_MEAN_VERIFY)
+bool ggml_metal_fusion_kpool_mean_off(void);
+bool ggml_metal_fusion_kpool_mean_verify(void);
 
 // ---- shared fusion info ---------------------------------------------------
 

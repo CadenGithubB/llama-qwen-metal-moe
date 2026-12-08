@@ -529,3 +529,32 @@ kernel void kernel_cmp_bits_u32(
         }
     }
 }
+
+// M1 fork: mean of k f16 cache rows picked by an index list (k-pool indexer key), one thread per output float
+// same arithmetic as GET_ROWS (f16 -> f32) + CONT + ADD x (k-1) + SCALE: ((r0 + r1) + r2) + ..., then scale*x + bias
+kernel void kernel_kpool_mean_f16(
+        constant ggml_metal_kargs_kpool_mean & args,
+        device const char    * src,
+        device const int32_t * ids,
+        device       float   * dst,
+        uint3   tgpig[[threadgroup_position_in_grid]],
+        ushort3 tpitg[[thread_position_in_threadgroup]],
+        ushort3   ntg[[threads_per_threadgroup]]) {
+    const int i = tgpig.x*ntg.x + tpitg.x;
+
+    if (i >= args.n) {
+        return;
+    }
+
+    const int j  = i/args.ne0;
+    const int i0 = i - j*args.ne0;
+
+    device const int32_t * r = ids + j*args.k;
+
+    float x = (float) ((device const half *) (src + r[0]*args.nb01))[i0];
+    for (int m = 1; m < args.k; ++m) {
+        x = x + (float) ((device const half *) (src + r[m]*args.nb01))[i0];
+    }
+
+    dst[i] = args.scale * x + args.bias;
+}

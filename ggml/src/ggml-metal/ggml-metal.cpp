@@ -332,6 +332,12 @@ static size_t ggml_backend_metal_buffer_type_get_alloc_size(ggml_backend_buffer_
             {
                 res += ggml_metal_op_ssm_conv_replay_extra(tensor); // M1 fork: self-check only
             } break;
+        case GGML_OP_CONT:
+        case GGML_OP_ADD:
+        case GGML_OP_SCALE:
+            {
+                res += ggml_metal_op_kpool_mean_extra(tensor); // M1 fork: self-check only
+            } break;
         default:
             break;
     }

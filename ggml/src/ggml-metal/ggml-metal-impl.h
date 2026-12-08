@@ -266,6 +266,16 @@ typedef struct {
     int32_t n;      // number of 32-bit words
 } ggml_metal_kargs_cmp_bits;
 
+// M1 fork: mean of k f16 cache rows picked by an index list, see kernel_kpool_mean_f16
+typedef struct {
+    int32_t  ne0;   // row width
+    int32_t  k;     // rows per mean
+    int32_t  n;     // ne0 * number of means
+    uint64_t nb01;  // byte stride of the cache rows
+    float    scale;
+    float    bias;
+} ggml_metal_kargs_kpool_mean;
+
 typedef struct {
     int32_t  ne00;
     int32_t  ne01;
