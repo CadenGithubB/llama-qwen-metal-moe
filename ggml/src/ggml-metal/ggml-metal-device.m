@@ -1149,7 +1149,14 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
             dev->mtl_device = MTLCreateSystemDefaultDevice();
 
             if (dev->mtl_device) {
-                dev->mtl_queue = [dev->mtl_device newCommandQueue];
+                // M1 fork: GGML_METAL_QUEUE_MAX=<n> sets how many command buffers may be in flight (Metal default 64)
+                const char * qmax = getenv("GGML_METAL_CB_CHUNK_OFF") ? NULL : getenv("GGML_METAL_QUEUE_MAX");
+                if (qmax && atoi(qmax) > 0) {
+                    dev->mtl_queue = [dev->mtl_device newCommandQueueWithMaxCommandBufferCount:atoi(qmax)];
+                    GGML_LOG_WARN("%s: command queue: max %d command buffers in flight\n", __func__, atoi(qmax));
+                } else {
+                    dev->mtl_queue = [dev->mtl_device newCommandQueue];
+                }
                 if (dev->mtl_queue == nil) {
                     GGML_LOG_ERROR("%s: error: failed to create command queue\n", __func__);
                 }

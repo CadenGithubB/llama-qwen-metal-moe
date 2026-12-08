@@ -12,6 +12,9 @@
 
 #import <Metal/Metal.h>
 
+#include <limits.h>
+#include <string.h>
+
 #undef MIN
 #undef MAX
 #define MIN(a, b) ((a) < (b) ? (a) : (b))
@@ -19,6 +22,44 @@
 
 // max number of MTLCommandBuffer used to submit a graph for processing
 #define GGML_METAL_MAX_COMMAND_BUFFERS 8
+
+// M1 fork: command buffer scheduling knobs, each read once. GGML_METAL_CB_CHUNK_OFF=1 ignores all of them.
+//   GGML_METAL_CB_CHUNK=<n>  nodes per command buffer (default 512, upstream 256); 0 or "all" = whole graph in one buffer
+//   GGML_METAL_CB_FIRST=<n>  nodes in the first command buffer of a graph (default: same as the chunk)
+//   GGML_METAL_N_CB=<n>      command buffer threads (upstream 1); 1 = chunked path, 0 or 2..8 = older paths
+//   GGML_METAL_QUEUE_MAX=<n> command buffers the queue allows in flight (Metal default 64), see ggml-metal-device.m
+// these change only how nodes are grouped into command buffers, never what a kernel computes
+static struct {
+    bool off;
+    int  chunk;   // nodes per command buffer
+    int  first;   // nodes in the first command buffer
+    int  threads; // command buffer threads, -1 = caller decides
+} g_ggml_metal_cb;
+
+static int ggml_metal_cb_env(const char * name, int def) {
+    const char * v = getenv(name);
+    if (v == NULL || g_ggml_metal_cb.off) {
+        return def;
+    }
+    if (strcmp(v, "all") == 0) {
+        return 0;
+    }
+    return atoi(v);
+}
+
+static void ggml_metal_cb_read_env(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        g_ggml_metal_cb.off = getenv("GGML_METAL_CB_CHUNK_OFF") != NULL;
+
+        const int chunk = ggml_metal_cb_env("GGML_METAL_CB_CHUNK", g_ggml_metal_cb.off ? 256 : 512);
+        const int first = ggml_metal_cb_env("GGML_METAL_CB_FIRST", -1);
+
+        g_ggml_metal_cb.chunk   = chunk <= 0 ? INT_MAX : chunk;
+        g_ggml_metal_cb.first   = first <  0 ? g_ggml_metal_cb.chunk : (first == 0 ? INT_MAX : first);
+        g_ggml_metal_cb.threads = ggml_metal_cb_env("GGML_METAL_N_CB", -1);
+    });
+}
 
 struct ggml_metal_command_buffer {
     id<MTLCommandBuffer> obj;
@@ -161,6 +202,11 @@ ggml_metal_t ggml_metal_init(ggml_metal_device_t dev) {
         GGML_LOG_INFO("%s: use fusion         = %s\n", __func__, ggml_metal_fusion_info_enabled(res->finfo) ? "true" : "false");
         GGML_LOG_INFO("%s: use concurrency    = %s\n", __func__, res->use_concurrency    ? "true" : "false");
         GGML_LOG_INFO("%s: use graph optimize = %s\n", __func__, res->use_graph_optimize ? "true" : "false");
+        ggml_metal_cb_read_env();
+        if (!g_ggml_metal_cb.off && (getenv("GGML_METAL_CB_CHUNK") || getenv("GGML_METAL_CB_FIRST") || getenv("GGML_METAL_N_CB"))) {
+            GGML_LOG_WARN("%s: command buffers: chunk = %d, first = %d, threads = %d (-1 = default)\n", __func__,
+                    g_ggml_metal_cb.chunk, g_ggml_metal_cb.first, g_ggml_metal_cb.threads);
+        }
 
         res->capture_compute = 0;
         res->capture_started = false;
@@ -567,12 +613,17 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
         // is encoded, so the GPU runs a chunk while the next one is encoded. the path below lets the GPU wait while the
         // last 90% of the nodes are encoded. the abort callback and the capture keep the path below
         if (n_cb == 1 && ctx->abort_callback == NULL && !use_capture) {
-            const int n_nodes_chunk = 256;
+            ggml_metal_cb_read_env();
+            const int n_nodes_chunk = g_ggml_metal_cb.chunk;
+            const int n_nodes_first = g_ggml_metal_cb.first;
 
+            int n_bufs = 0;
             for (int i0 = 0; i0 < gf->n_nodes; ) {
                 // a fusion cannot span two command buffers, so a chunk ends at the end of a fusable group
+                const int n_want = i0 == 0 ? n_nodes_first : n_nodes_chunk;
+                const int i_end  = n_want >= gf->n_nodes - i0 ? gf->n_nodes : i0 + n_want;
                 int i1 = i0;
-                while (i1 < MIN(i0 + n_nodes_chunk, gf->n_nodes)) {
+                while (i1 < i_end) {
                     i1 += ggml_metal_fusion_max(gf, i1);
                 }
                 i1 = MIN(i1, gf->n_nodes);
@@ -603,6 +654,18 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
                 ctx->cmd_buf_last = cmd_buf;
 
                 i0 = i1;
+                n_bufs++;
+            }
+
+            // report the split of the first few graph sizes seen, only when a knob is set
+            if (!g_ggml_metal_cb.off && (g_ggml_metal_cb.chunk != 512 || g_ggml_metal_cb.first != 512)) {
+                static int n_logged = 0;
+                static int n_nodes_last = -1;
+                if (n_logged < 8 && gf->n_nodes != n_nodes_last) {
+                    GGML_LOG_WARN("%s: graph of %d nodes encoded in %d command buffers\n", __func__, gf->n_nodes, n_bufs);
+                    n_nodes_last = gf->n_nodes;
+                    n_logged++;
+                }
             }
 
             return GGML_STATUS_SUCCESS;
@@ -773,6 +836,12 @@ ggml_metal_event_t ggml_metal_get_ev_cpy(ggml_metal_t ctx) {
 }
 
 void ggml_metal_set_n_cb(ggml_metal_t ctx, int n_cb) {
+    // M1 fork: optional override of the number of command buffer threads
+    ggml_metal_cb_read_env();
+    if (g_ggml_metal_cb.threads >= 0) {
+        n_cb = g_ggml_metal_cb.threads;
+    }
+
     // when fusion stats are collected the graph must be encoded by a single thread so the
     // counters are race-free; override whatever the caller requested
     if (ggml_metal_fusion_info_stats(ctx->finfo)) {
