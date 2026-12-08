@@ -1440,6 +1440,12 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id(ggml_m
 }
 
 ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id(ggml_metal_library_t lib, const ggml_tensor * op) {
+    return ggml_metal_library_get_pipeline_mul_mv_id_mode(lib, op, 0);
+}
+
+// M1 fork: mode 0 picks the kernel; 1 forces the upstream kernel; 2 asks for the self-checking form of the 512-column
+// Q4_K kernel (returned only where that kernel applies, otherwise the same as mode 1)
+ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id_mode(ggml_metal_library_t lib, const ggml_tensor * op, int mode) {
     GGML_TENSOR_LOCALS( int32_t, ne0, op->src[0], ne);
     GGML_TENSOR_LOCALS( int32_t, ne1, op->src[1], ne);
 
@@ -1458,6 +1464,8 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id(ggml_m
     const char * suffix = "";
 
     bool split = false;
+
+    bool h2_verify = false;
 
         // use custom matrix x vector kernel
     switch (tsrc0) {
@@ -1531,6 +1539,14 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id(ggml_m
             {
                 nsg = N_SG_Q4_K;
                 nr0 = N_R0_Q4_K;
+
+                // M1 fork: rows of 2 blocks leave half of every simdgroup idle; use those lanes for 2 more rows
+                static const bool h2_off = getenv("GGML_METAL_MVID_H2_OFF") != nullptr;
+                if (mode != 1 && !h2_off && ne00 == 512 && ne01 % (2*N_R0_Q4_K) == 0) {
+                    nr0 = 2*N_R0_Q4_K;
+                    suffix = "_h2";
+                    h2_verify = mode == 2;
+                }
             } break;
         case GGML_TYPE_Q5_K:
             {
@@ -1649,7 +1665,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id(ggml_m
     };
 
     snprintf(base, 256, "kernel_mul_mv_id_%s_%s%s", ggml_type_name(tsrc0), ggml_type_name(tsrc1), suffix);
-    snprintf(name, 256, "%s_nsg=%d_split=%d", base, nsg, split);
+    snprintf(name, 256, "%s_nsg=%d_split=%d%s", base, nsg, split, h2_verify ? "_verify=1" : "");
 
     ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
     if (!res.pipeline) {
@@ -1660,6 +1676,9 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id(ggml_m
         ggml_metal_cv_set_int16(cv, 1,   FC_MUL_MV + 3);
         ggml_metal_cv_set_int16(cv, 1,   FC_MUL_MV + 4);
         ggml_metal_cv_set_bool (cv, split, FC_MUL_MV + 5);
+        if (h2_verify) {
+            ggml_metal_cv_set_bool(cv, true, FC_MUL_MV + 6);
+        }
 
         res = ggml_metal_library_compile_pipeline(lib, base, name, cv);
 

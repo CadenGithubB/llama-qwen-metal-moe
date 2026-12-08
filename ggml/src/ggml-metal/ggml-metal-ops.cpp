@@ -3759,7 +3759,30 @@ static int ggml_metal_op_mul_mat_id_impl(ggml_metal_op_t ctx, int idx) {
             ggml_metal_encoder_dispatch_threadgroups(enc, max_tiles, (ne01 + 63)/64, 1, 128, 1, 1);
         }
     } else {
-        auto pipeline = ggml_metal_library_get_pipeline_mul_mv_id(lib, op);
+        // M1 fork: self-check of the 512-column Q4_K kernel (GGML_METAL_MVID_H2_VERIFY): run the upstream kernel,
+        // then the new one in its comparing form, which turns any element that differs into NaN
+        static const bool h2_verify = getenv("GGML_METAL_MVID_H2_VERIFY") != nullptr;
+
+        ggml_metal_pipeline_with_params pipelines[2];
+        int n_pipelines = 0;
+        if (h2_verify) {
+            auto p_ref = ggml_metal_library_get_pipeline_mul_mv_id_mode(lib, op, 1);
+            auto p_new = ggml_metal_library_get_pipeline_mul_mv_id_mode(lib, op, 2);
+            if (p_new.nr0 != p_ref.nr0) {
+                pipelines[n_pipelines++] = p_ref;
+                pipelines[n_pipelines++] = p_new;
+            }
+        }
+        if (n_pipelines == 0) {
+            pipelines[n_pipelines++] = ggml_metal_library_get_pipeline_mul_mv_id(lib, op);
+        }
+
+        for (int i_pipeline = 0; i_pipeline < n_pipelines; ++i_pipeline) {
+        if (i_pipeline > 0) {
+            ggml_metal_op_concurrency_reset(ctx);
+        }
+
+        auto pipeline = pipelines[i_pipeline];
 
         const int nr0 = pipeline.nr0;
         const int nr1 = pipeline.nr1;
@@ -3813,6 +3836,7 @@ static int ggml_metal_op_mul_mat_id_impl(ggml_metal_op_t ctx, int idx) {
             ggml_metal_encoder_dispatch_threadgroups(enc, (ne01 + nr0 - 1)/(nr0), (_ne1 + nr1 - 1)/nr1, ne123, 32, nsg, 1);
         } else {
             ggml_metal_encoder_dispatch_threadgroups(enc, (ne01 + nr0*nsg - 1)/(nr0*nsg), (_ne1 + nr1 - 1)/nr1, ne123, 32, nsg, 1);
+        }
         }
     }
 
