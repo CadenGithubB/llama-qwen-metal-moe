@@ -1144,6 +1144,136 @@ static bool ggml_metal_fusion_check_scale_silu(
     return true;
 }
 
+// M1 fork: the off switch of the MUL_MAT + SCALE + silu merge, read once
+static bool ggml_metal_fusion_mul_mv_post_off() {
+    static const bool off = getenv("GGML_METAL_GATE_DOWN_FOLD_OFF") != nullptr;
+    return off;
+}
+
+// M1 fork: MUL_MAT + SCALE + VIEW + UNARY(silu), the first step of the hyper-connection gate of qwen4exp.
+// The q8_0 mat-vec kernel applies the scale and the silu of the leading rows in its store, so the two waits
+// between the three steps go away. The SCALE result stays a real output (the inject rows are read later).
+// Only the standard q8_0 mat-vec (4 simdgroups, 2 rows each, rows of more than 32 blocks) is copied.
+static bool ggml_metal_fusion_check_mul_mv_post(
+        const ggml_metal_fusion       * fusion,
+        const ggml_tensor * const     * nodes,
+        const ggml_cgraph             * gf,
+        const int                     * node_idxs,
+              int                       idx,
+              ggml_metal_fusion_mode    mode) {
+    GGML_ASSERT(fusion->ops.size() == 3);
+
+    if (ggml_metal_fusion_mul_mv_post_off()) {
+        return false;
+    }
+
+    const std::vector<ggml_op> & ops_all = fusion->ops_all; // MUL_MAT, SCALE, VIEW, UNARY
+
+    // exact raw adjacency
+    const int raw_start = node_idxs[idx];
+    const int raw_end   = node_idxs[idx + 2];
+    if (raw_end - raw_start + 1 != (int) ops_all.size()) {
+        return false;
+    }
+    int raw_idxs[GGML_METAL_FUSION_MAX];
+    for (int i = 0; i < (int) ops_all.size(); ++i) {
+        raw_idxs[i] = raw_start + i;
+        if (gf->nodes[raw_start + i]->op != ops_all[i]) {
+            return false;
+        }
+    }
+
+    const ggml_tensor * mm    = nodes[0];
+    const ggml_tensor * scale = nodes[1];
+    const ggml_tensor * silu  = nodes[2];
+    const ggml_tensor * view  = gf->nodes[raw_start + 2];
+    const ggml_tensor * w     = mm->src[0];
+    const ggml_tensor * x     = mm->src[1];
+
+    // the plain q8_0 x f32 product only: no weight scale, no extra sources, no hint
+    if (w == nullptr || x == nullptr || w->type != GGML_TYPE_Q8_0 || x->type != GGML_TYPE_F32 || mm->type != GGML_TYPE_F32) {
+        return false;
+    }
+    if (ggml_get_src_scale(mm, 0) != nullptr || mm->src[2] != nullptr || mm->src[3] != nullptr) {
+        return false;
+    }
+    if (ggml_get_op_params_i32(mm, 1) != 0) {
+        return false;
+    }
+    if (ggml_is_transposed(w) || ggml_is_transposed(x) || w->nb[0] != ggml_type_size(w->type) || x->nb[0] != sizeof(float)) {
+        return false;
+    }
+    // rows of more than 32 blocks: the narrow and short-row kernels never apply, the standard kernel runs
+    if (w->ne[0] % 32 != 0 || w->ne[0] <= 32*8*4) {
+        return false;
+    }
+
+    if (scale->op != GGML_OP_SCALE || scale->src[0] != mm || scale->src[1] != nullptr || scale->type != GGML_TYPE_F32) {
+        return false;
+    }
+    if (!ggml_are_same_shape(scale, mm)) {
+        return false;
+    }
+
+    // scale*x + bias must have the same bits however it is evaluated: bias +0.0, scale a power of two
+    const float s = ggml_get_op_params_f32(scale, 0);
+    const float b = ggml_get_op_params_f32(scale, 1);
+    int e = 0;
+    if (b != 0.0f || std::signbit(b) || !std::isnormal(s) || s <= 0.0f || std::frexp(s, &e) != 0.5f) {
+        return false;
+    }
+
+    if (silu->op != GGML_OP_UNARY || ggml_get_unary_op(silu) != GGML_UNARY_OP_SILU) {
+        return false;
+    }
+    if (silu->src[0] != view || silu->src[1] != nullptr || silu->type != GGML_TYPE_F32) {
+        return false;
+    }
+    if (view->src[0] != scale || view->view_src != scale || view->view_offs != 0 || view->type != GGML_TYPE_F32) {
+        return false;
+    }
+    if (!ggml_are_same_shape(silu, view) || view->ne[0] > scale->ne[0]) {
+        return false;
+    }
+    // the merged SCALE + silu kernel and the plain unary kernel run on float4 lanes
+    if (scale->ne[0] % 4 != 0 || view->ne[0] % 4 != 0) {
+        return false;
+    }
+
+    // the MUL_MAT result is read only by the SCALE, the view only by the silu
+    const int outputs[2] = { raw_start + 1, raw_end };
+    if (!ggml_can_fuse_subgraph_ext(gf, raw_idxs, (int) ops_all.size(), ops_all.data(), outputs, 2)) {
+        return false;
+    }
+
+    if (mode == GGML_METAL_FUSION_STRUCTURAL) {
+        return true;
+    }
+
+    // one token: the plain path is the mat-vec kernel
+    if (x->ne[1] != 1 || x->ne[2] != 1 || x->ne[3] != 1 || w->ne[2] != 1 || w->ne[3] != 1) {
+        return false;
+    }
+    if (!w->data || !x->data || !scale->data || !silu->data) {
+        return false;
+    }
+    if (!ggml_is_contiguous(scale) || !ggml_is_contiguous(view) || !ggml_is_contiguous(silu)) {
+        return false;
+    }
+    if (ggml_nelements(scale) >= 32768) {
+        return false;
+    }
+    // the kernel reads w and x and writes scale and silu: no overlap, also not between the two outputs
+    if (ggml_metal_fusion_overlap(scale, w) || ggml_metal_fusion_overlap(scale, x)) {
+        return false;
+    }
+    if (ggml_metal_fusion_overlap(silu, w) || ggml_metal_fusion_overlap(silu, x) || ggml_metal_fusion_overlap(silu, scale)) {
+        return false;
+    }
+
+    return true;
+}
+
 // ---- patterns ------------------------------------------------------------
 
 static const std::vector<ggml_op> ops_norm_mul         = { GGML_OP_NORM, GGML_OP_MUL };
@@ -1196,6 +1326,8 @@ static const std::vector<ggml_op> ops_moe_reduce_8 = {
 static const std::vector<ggml_op> ops_mul_mat_add = { GGML_OP_MUL_MAT, GGML_OP_ADD };
 
 static const std::vector<ggml_op> ops_scale_view_silu = { GGML_OP_SCALE, GGML_OP_VIEW, GGML_OP_UNARY };
+
+static const std::vector<ggml_op> ops_mul_mv_post = { GGML_OP_MUL_MAT, GGML_OP_SCALE, GGML_OP_VIEW, GGML_OP_UNARY };
 
 static const std::vector<ggml_op> ops_ssm_conv_state = {
     GGML_OP_CONCAT, GGML_OP_CPY, GGML_OP_SSM_CONV, GGML_OP_UNARY
@@ -1259,6 +1391,8 @@ static const std::vector<ggml_metal_fusion> ggml_metal_fusions = {
 
     { GGML_METAL_FUSION_SSM_CONV_STATE, ops_ssm_conv_state, {1}, true, ggml_metal_fusion_check_ssm_conv_state },
     { GGML_METAL_FUSION_GDN_PROLOGUE,   ops_gdn_prologue,   {8}, true, ggml_metal_fusion_check_gdn_prologue },
+
+    { GGML_METAL_FUSION_MUL_MV_POST, ops_mul_mv_post, {1}, true, ggml_metal_fusion_check_mul_mv_post },
 };
 
 // ---- alloc deps -----------------------------------------------------------
@@ -1311,6 +1445,9 @@ void ggml_metal_fusion_add_alloc_deps(
         for (const ggml_metal_fusion & fusion : ggml_metal_fusions) {
             if ((int) fusion.ops_all.size() <= best_raw) {
                 continue;
+            }
+            if (fusion.id == GGML_METAL_FUSION_MUL_MV_POST && ggml_metal_fusion_mul_mv_post_off()) {
+                continue; // M1 fork: off switch, keep the upstream alloc deps
             }
             if (ggml_metal_fusion_match_raw_pattern(gf, i, fusion.ops_all)) {
                 best = &fusion;

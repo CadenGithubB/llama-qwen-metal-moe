@@ -46,6 +46,7 @@ typedef enum ggml_metal_fusion_id {
     GGML_METAL_FUSION_SCALE_SILU,   // M1 fork: SCALE + VIEW + UNARY (silu of the leading part; the scaled vector stays an output)
     GGML_METAL_FUSION_SSM_CONV_STATE, // CONCAT + CPY + SSM_CONV + UNARY (silu): conv state of a recurrent layer
     GGML_METAL_FUSION_GDN_PROLOGUE,   // q/k RMS_NORM + SCALE, gate ADD + SOFTPLUS + MUL, beta SIGMOID, GATED_DELTA_NET + CPY
+    GGML_METAL_FUSION_MUL_MV_POST,    // M1 fork: MUL_MAT (q8_0 mat-vec) + SCALE + VIEW + UNARY (silu): scale and silu applied in the store
 } ggml_metal_fusion_id;
 
 struct ggml_metal_fusion; // defined in ggml-metal-fusion.cpp

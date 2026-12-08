@@ -597,6 +597,151 @@ kernel void kernel_mul_mv_q8_0_f32(
     kernel_mul_mv_q8_0_f32_impl<N_R0_Q8_0, constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, shmem, tgpig, tiisg, sgitg);
 }
 
+// M1 fork: kernel_mul_mv_q8_0_f32 that also applies SCALE (dst = scale*tot + bias) and writes silu of the first
+// n_post rows to dst2, as kernel_scale_silu_f32_4 does after it. Accumulation and reduction are copies of
+// kernel_mul_mv_q8_0_f32_impl and helper_mv_reduce_and_write, in the same order: keep them that way.
+constant bool FC_mul_mv_post_verify_ [[function_constant(FC_MUL_MV + 8)]];
+constant bool FC_mul_mv_post_verify = is_function_constant_defined(FC_mul_mv_post_verify_) ? FC_mul_mv_post_verify_ : false;
+
+template<short NR0, typename args_t>
+void kernel_mul_mv_q8_0_f32_post_impl(
+        args_t args,
+        constant ggml_metal_kargs_mul_mv_post & pargs,
+        device const char * src0,
+        device const char * src1,
+        device       char * dst,
+        device       char * dst2,
+        threadgroup  char * shmem,
+        uint3  tgpig,
+        ushort tiisg,
+        ushort sgitg) {
+    const short NSG = FC_mul_mv_nsg;
+
+    constexpr short NW = N_SIMDWIDTH;
+    constexpr short NQ = 8;
+
+    const int nb = args.ne00/QK8_0;
+
+    const int r0 = tgpig.x*NR0;
+    const int r1 = tgpig.y;
+    const int im = tgpig.z;
+
+    const uint i12 = im%FC_mul_mv_ne12;
+    const uint i13 = im/FC_mul_mv_ne12;
+
+    const uint64_t offset1 = r1*args.nb11 + (i12        )*args.nb12 + (i13        )*args.nb13;
+
+    device const float      * y = (device const float      *) (src1 + offset1);
+
+    // pointers to src0 rows
+    device const block_q8_0 * ax[NR0];
+    FOR_UNROLL (short row = 0; row < NR0; ++row) {
+        const uint64_t offset0 = (r0 + row)*args.nb01 + (i12/FC_mul_mv_r2)*args.nb02 + (i13/FC_mul_mv_r3)*args.nb03;
+
+        ax[row] = (device const block_q8_0 *) ((device char *) src0 + offset0);
+    }
+
+    float sumf[NR0] = { 0.f };
+
+    const short ix = tiisg/(NW/NQ);
+    const short il = tiisg%(NW/NQ);
+
+    const int ib0 = sgitg*NQ + ix;
+
+    float yl[NQ];
+
+    device const float * yb = y + ib0*QK8_0 + il*NQ;
+
+    // each thread in a SIMD group deals with NQ quants at a time
+    for (int ib = ib0; ib < nb; ib += NSG*NQ) {
+        for (short i = 0; i < NQ; ++i) {
+            yl[i] = yb[i];
+        }
+
+        for (short row = 0; row < NR0; row++) {
+            device const int8_t * qs = ax[row][ib].qs + il*NQ;
+
+            float sumq = 0.f;
+            FOR_UNROLL (short i = 0; i < NQ; ++i) {
+                sumq += qs[i] * yl[i];
+            }
+
+            sumf[row] += sumq*ax[row][ib].d;
+        }
+
+        yb += NSG*NQ*QK8_0;
+    }
+
+    device float * dst_f32  = (device float *) dst + (uint64_t)im*args.ne0*args.ne1 + (uint64_t)r1*args.ne0;
+    device float * dst2_f32 = (device float *) dst2;
+
+    // helper_mv_reduce_and_write<NR0>, with the SCALE and silu in the store
+    threadgroup float * shmem_f32[NR0];
+
+    for (short row = 0; row < NR0; ++row) {
+        shmem_f32[row] = (threadgroup float *) shmem + NW*row;
+
+        if (sgitg == 0) {
+            shmem_f32[row][tiisg] = 0.0f;
+        }
+
+        sumf[row] = simd_sum(sumf[row]);
+    }
+
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    for (short row = 0; row < NR0; ++row) {
+        if (tiisg == 0) {
+            shmem_f32[row][sgitg] = sumf[row];
+        }
+    }
+
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    for (short row = 0; row < NR0 && r0 + row < args.ne01; ++row) {
+        float tot = simd_sum(shmem_f32[row][tiisg]);
+
+        if (tiisg == 0 && sgitg == 0) {
+            // the float4 expressions of kernel_scale_silu_f32_4 on four copies of tot, lane 0 is kept
+            const float4 x4 = float4(tot);
+            const float4 v4 = pargs.scale * x4 + pargs.bias;
+            const float4 s4 = v4 / (1 + exp(-v4));
+
+            const int i = r0 + row;
+
+            if (FC_mul_mv_post_verify) {
+                // self-check: dst and dst2 already hold the results of the plain path; NaN on any difference
+                if (as_type<uint>(dst_f32[i]) != as_type<uint>(v4[0])) {
+                    dst_f32[i] = as_type<float>(0x7fc00000u);
+                }
+                if (i < pargs.n_post && as_type<uint>(dst2_f32[i]) != as_type<uint>(s4[0])) {
+                    dst2_f32[i] = as_type<float>(0x7fc00000u);
+                }
+            } else {
+                dst_f32[i] = v4[0];
+                if (i < pargs.n_post) {
+                    dst2_f32[i] = s4[0];
+                }
+            }
+        }
+    }
+}
+
+[[host_name("kernel_mul_mv_q8_0_f32_post")]]
+kernel void kernel_mul_mv_q8_0_f32_post(
+        constant ggml_metal_kargs_mul_mv & args,
+        device const char * src0,
+        device const char * src1,
+        device       char * dst,
+        device       char * dst2,
+        constant ggml_metal_kargs_mul_mv_post & pargs,
+        threadgroup  char * shmem [[threadgroup(0)]],
+        uint3  tgpig[[threadgroup_position_in_grid]],
+        ushort tiisg[[thread_index_in_simdgroup]],
+        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+    kernel_mul_mv_q8_0_f32_post_impl<N_R0_Q8_0, constant ggml_metal_kargs_mul_mv &>(args, pargs, src0, src1, dst, dst2, shmem, tgpig, tiisg, sgitg);
+}
+
 // M1 fork: Q8_0 mat-vec for rows of at most 8 blocks (256 columns) run with one simdgroup per row group
 // (kernel_mul_mv_q8_0_f32_impl with FC_mul_mv_nsg == 1). There the threadgroup-memory reduction of
 // helper_mv_reduce_and_write sums a vector holding the simdgroup total in lane 0 and +0.0 elsewhere, so it is done

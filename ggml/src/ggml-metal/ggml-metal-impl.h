@@ -592,6 +592,13 @@ typedef struct {
     int16_t  r3;
 } ggml_metal_kargs_mul_mv;
 
+// M1 fork: SCALE + silu applied in the store of the q8_0 mat-vec (kernel_mul_mv_q8_0_f32_post)
+typedef struct {
+    float   scale;
+    float   bias;
+    int32_t n_post; // rows that also go through silu into dst2
+} ggml_metal_kargs_mul_mv_post;
+
 typedef struct {
     int32_t  ne00;
     int32_t  ne01;

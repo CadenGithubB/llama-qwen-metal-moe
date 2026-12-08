@@ -1399,6 +1399,42 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_mode(ggml
     return res;
 }
 
+// M1 fork: q8_0 mat-vec with SCALE + silu in the store, the standard layout (N_SG_Q8_0 simdgroups, N_R0_Q8_0 rows)
+ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_post(ggml_metal_library_t lib, const ggml_tensor * op, bool verify) {
+    GGML_ASSERT(op->src[0]->type == GGML_TYPE_Q8_0 && op->src[1]->type == GGML_TYPE_F32);
+
+    char base[256];
+    char name[256];
+
+    snprintf(base, 256, "kernel_mul_mv_q8_0_f32_post");
+    snprintf(name, 256, "%s_nsg=%d%s", base, N_SG_Q8_0, verify ? "_verify=1" : "");
+
+    ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
+    if (!res.pipeline) {
+        ggml_metal_cv_t cv = ggml_metal_cv_init();
+
+        ggml_metal_cv_set_int16(cv, N_SG_Q8_0, FC_MUL_MV + 0);
+        ggml_metal_cv_set_int16(cv, 1,         FC_MUL_MV + 2);
+        ggml_metal_cv_set_int16(cv, 1,         FC_MUL_MV + 3);
+        ggml_metal_cv_set_int16(cv, 1,         FC_MUL_MV + 4);
+        ggml_metal_cv_set_bool (cv, false,     FC_MUL_MV + 5);
+        if (verify) {
+            ggml_metal_cv_set_bool(cv, true, FC_MUL_MV + 8);
+        }
+
+        res = ggml_metal_library_compile_pipeline(lib, base, name, cv);
+
+        ggml_metal_cv_free(cv);
+    }
+
+    res.nr0  = N_R0_Q8_0;
+    res.nr1  = 1;
+    res.nsg  = N_SG_Q8_0;
+    res.smem = 32*sizeof(float)*N_R0_Q8_0;
+
+    return res;
+}
+
 ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id_map0(ggml_metal_library_t lib, int ne02, int ne20) {
     char base[256];
     char name[256];

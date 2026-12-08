@@ -10,6 +10,7 @@
 #include "ggml-metal-fusion.h"
 #include "ggml-metal-tuning.h"
 
+#include <atomic>
 #include <cassert>
 #include <algorithm>
 #include <limits>
@@ -3266,7 +3267,7 @@ static int ggml_metal_op_mul_mat_mma(ggml_metal_op_t ctx, int idx) {
 }
 
 // the generic mat-vec kernel, or its 2-row Q4_0 variant if nc
-static int ggml_metal_op_mul_mat_mv(ggml_metal_op_t ctx, int idx) {
+static int ggml_metal_op_mul_mat_mv_plain(ggml_metal_op_t ctx, int idx) {
     ggml_tensor * op = ctx->node(idx);
 
     ggml_metal_library_t lib = ctx->lib;
@@ -3353,6 +3354,115 @@ static int ggml_metal_op_mul_mat_mv(ggml_metal_op_t ctx, int idx) {
     }
 
     return 1;
+}
+
+// M1 fork: MUL_MAT + SCALE + VIEW + silu in one dispatch (see ggml_metal_fusion_check_mul_mv_post)
+static bool ggml_metal_op_mul_mv_post_verify() {
+    static const bool verify = getenv("GGML_METAL_GATE_DOWN_FOLD_VERIFY") != nullptr;
+    return verify;
+}
+
+static int ggml_metal_op_mul_mat_mv_post(ggml_metal_op_t ctx, int idx, int n_fuse) {
+    GGML_ASSERT(n_fuse == 3);
+
+    ggml_tensor * op    = ctx->node(idx);     // MUL_MAT, not written
+    ggml_tensor * scale = ctx->node(idx + 1); // SCALE: dst
+    ggml_tensor * silu  = ctx->node(idx + 2); // silu of the leading rows: dst2
+
+    GGML_ASSERT(scale->op == GGML_OP_SCALE && silu->op == GGML_OP_UNARY);
+
+    ggml_metal_library_t lib = ctx->lib;
+    ggml_metal_encoder_t enc = ctx->enc;
+
+    const bool verify = ggml_metal_op_mul_mv_post_verify();
+
+    if (verify) {
+        // say once that the merge fired (tools that show only warnings can see it)
+        static std::atomic<bool> said(false);
+        if (!said.exchange(true)) {
+            GGML_LOG_WARN("%s: gate down fold self-check is running (the merge fired)\n", __func__);
+        }
+
+        // self-check: the plain path writes the real outputs first (the mat-vec, then SCALE + silu as the
+        // build would run them without this merge), then the new kernel compares bit by bit
+        GGML_ASSERT(ggml_metal_op_mul_mat_mv_plain(ctx, idx) == 1);
+        ggml_metal_op_concurrency_reset(ctx);
+        const int n = ggml_metal_op_unary(ctx, idx + 1);
+        if (n == 1) {
+            ggml_metal_op_concurrency_reset(ctx);
+            GGML_ASSERT(ggml_metal_op_unary(ctx, idx + 2) == 1);
+        } else {
+            GGML_ASSERT(n == 2);
+        }
+        ggml_metal_op_concurrency_reset(ctx);
+    }
+
+    GGML_TENSOR_LOCALS( int32_t, ne0, op->src[0], ne);
+    GGML_TENSOR_LOCALS(uint64_t, nb0, op->src[0], nb);
+    GGML_TENSOR_LOCALS( int32_t, ne1, op->src[1], ne);
+    GGML_TENSOR_LOCALS(uint64_t, nb1, op->src[1], nb);
+    GGML_TENSOR_LOCALS( int32_t, ne,  op,         ne);
+
+    auto pipeline = ggml_metal_library_get_pipeline_mul_mv_post(lib, op, verify);
+
+    const int nr0 = pipeline.nr0;
+    const int nr1 = pipeline.nr1;
+    const int nsg = pipeline.nsg;
+
+    ggml_metal_kargs_mul_mv args = {
+        /*.ne00 =*/ ne00,
+        /*.ne01 =*/ ne01,
+        /*.ne02 =*/ ne02,
+        /*.nb00 =*/ nb00,
+        /*.nb01 =*/ nb01,
+        /*.nb02 =*/ nb02,
+        /*.nb03 =*/ nb03,
+        /*.ne10 =*/ ne10,
+        /*.ne11 =*/ ne11,
+        /*.ne12 =*/ ne12,
+        /*.nb10 =*/ nb10,
+        /*.nb11 =*/ nb11,
+        /*.nb12 =*/ nb12,
+        /*.nb13 =*/ nb13,
+        /*.ne0  =*/ ne0,
+        /*.ne1  =*/ ne1,
+        /*.nr0  =*/ nr0,
+        /*.r2   =*/ 1,
+        /*.r3   =*/ 1,
+    };
+
+    ggml_metal_kargs_mul_mv_post pargs = {
+        /*.scale  =*/ ggml_get_op_params_f32(scale, 0),
+        /*.bias   =*/ ggml_get_op_params_f32(scale, 1),
+        /*.n_post =*/ (int32_t) silu->ne[0],
+    };
+
+    ggml_metal_encoder_set_pipeline(enc, pipeline);
+    ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
+    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[0]), 1);
+    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[1]), 2);
+    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(scale),      3);
+    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(silu),       4);
+    ggml_metal_encoder_set_bytes   (enc, &pargs, sizeof(pargs), 5);
+
+    ggml_metal_encoder_set_threadgroup_memory_size(enc, pipeline.smem, 0);
+
+    ggml_metal_encoder_dispatch_threadgroups(enc, ((ne01 + nr0 - 1)/(nr0)), ((ne11 + nr1 - 1)/nr1), ne12*ne13, 32, nsg, 1);
+
+    if (verify) {
+        ggml_metal_op_concurrency_reset(ctx);
+    }
+
+    return n_fuse;
+}
+
+static int ggml_metal_op_mul_mat_mv(ggml_metal_op_t ctx, int idx) {
+    const int n_fuse = ggml_metal_op_try_fusion(ctx, idx, GGML_METAL_FUSION_MUL_MV_POST);
+    if (n_fuse > 1) {
+        return ggml_metal_op_mul_mat_mv_post(ctx, idx, n_fuse);
+    }
+
+    return ggml_metal_op_mul_mat_mv_plain(ctx, idx);
 }
 
 // apply the weight scale of a MUL_MAT or MUL_MAT_ID built by ggml_mul_mat_ext / ggml_mul_mat_id_ext
