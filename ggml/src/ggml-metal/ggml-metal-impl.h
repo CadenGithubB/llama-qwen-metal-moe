@@ -133,6 +133,7 @@
 #define FC_MUL_MV_MMA                  2300
 #define FC_TOP_K_MASK                  2400
 #define FC_GROUP_NORM                  2500
+#define FC_FLASH_ATTN_EXT_VEC_IDX      2600
 
 // op-specific constants
 #define OP_FLASH_ATTN_EXT_NQPSG 8

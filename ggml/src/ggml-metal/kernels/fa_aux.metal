@@ -253,6 +253,14 @@ kernel void kernel_flash_attn_ext_blk(
         dst[((i3*args.ne32 + i2)*nblk1 + i1)*nblk0 + i0] = res;
     }
 }
+// M1 fork: when set, the scan below first tests "step" mask entries at a time against the bit pattern of -inf (0xFC00
+// as f16) and only looks at them one by one when at least one differs. The entries it then tests, the test itself
+// and the order are the same, so the list is the same.
+constant bool FC_flash_attn_ext_vec_idx_fast_ [[function_constant(FC_FLASH_ATTN_EXT_VEC_IDX + 0)]];
+constant bool FC_flash_attn_ext_vec_idx_fast = is_function_constant_defined(FC_flash_attn_ext_vec_idx_fast_) ? FC_flash_attn_ext_vec_idx_fast_ : false;
+constant short FC_flash_attn_ext_vec_idx_step_ [[function_constant(FC_FLASH_ATTN_EXT_VEC_IDX + 1)]];
+constant short FC_flash_attn_ext_vec_idx_step = is_function_constant_defined(FC_flash_attn_ext_vec_idx_step_) ? FC_flash_attn_ext_vec_idx_step_ : 8;
+
 // compress the finite entries of each KQ mask row into a list of KV indices (ascending order),
 // padded with -1 up to n_kv_max_padded (a multiple of OP_FLASH_ATTN_EXT_VEC_NCPSG)
 // one threadgroup per mask row; the mask remains the single source of truth for the values
@@ -285,7 +293,31 @@ kernel void kernel_flash_attn_ext_vec_idx(
     int cnt = 0;  // total finite entries in the slice
     int nloc = 0; // finite entries kept in registers
     int local[NLOCAL];
-    for (int i = r0; i < r1; ++i) {
+    int i = r0;
+    if (FC_flash_attn_ext_vec_idx_fast) {
+        device const ushort * pu = (device const ushort *) pm;
+        const int STEP = FC_flash_attn_ext_vec_idx_step; // a multiple of 4
+        for (; i + STEP <= r1; i += STEP) {
+            // bits that differ from -inf anywhere in the step
+            ushort4 diff = ushort4(0);
+            for (int b = 0; b < STEP; b += 4) {
+                diff |= *((device const packed_ushort4 *) (pu + i + b)) ^ ushort4(0xFC00);
+            }
+            if (all(diff == ushort4(0))) {
+                continue; // every entry of the step equals -inf: none is finite
+            }
+            for (int k = i; k < i + STEP; ++k) {
+                if (isfinite((float) pm[k])) {
+                    if (nloc < NLOCAL) {
+                        local[nloc] = k;
+                        nloc++;
+                    }
+                    cnt++;
+                }
+            }
+        }
+    }
+    for (; i < r1; ++i) {
         if (isfinite((float) pm[i])) {
             if (nloc < NLOCAL) {
                 local[nloc] = i;

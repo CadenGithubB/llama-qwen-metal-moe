@@ -2218,11 +2218,23 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_v
 
     char name[256];
 
-    snprintf(name, 256, "kernel_flash_attn_ext_vec_idx");
+    // M1 fork: the scan skips runs of masked (-inf) entries with integer compares, "step" entries at a time
+    static const bool fast = getenv("GGML_METAL_FA_SCAN_FAST_OFF") == nullptr;
+    static const int  step_env = getenv("GGML_METAL_FA_SCAN_STEP") ? atoi(getenv("GGML_METAL_FA_SCAN_STEP")) : 32;
+    static const int  step = (step_env >= 4 && step_env <= 256 && step_env % 4 == 0) ? step_env : 32;
+
+    snprintf(name, 256, "kernel_flash_attn_ext_vec_idx_fast=%d_step=%d", fast ? 1 : 0, step);
 
     ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
     if (!res.pipeline) {
-        res = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
+        ggml_metal_cv_t cv = ggml_metal_cv_init();
+
+        ggml_metal_cv_set_bool (cv, fast, FC_FLASH_ATTN_EXT_VEC_IDX + 0);
+        ggml_metal_cv_set_int16(cv, (int16_t) step, FC_FLASH_ATTN_EXT_VEC_IDX + 1);
+
+        res = ggml_metal_library_compile_pipeline(lib, "kernel_flash_attn_ext_vec_idx", name, cv);
+
+        ggml_metal_cv_free(cv);
     }
 
     GGML_UNUSED(op);
