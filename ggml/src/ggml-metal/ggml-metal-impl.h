@@ -253,6 +253,18 @@ typedef struct {
     float    max;
 } ggml_metal_kargs_unary;
 
+// M1 fork: SCALE + silu of the leading part, two outputs
+typedef struct {
+    int32_t n;      // float4 count of src0 / dst
+    int32_t n2;     // float4 count of dst2 (leading part)
+    float   scale;
+    float   bias;
+} ggml_metal_kargs_scale_silu;
+
+typedef struct {
+    int32_t n;      // number of 32-bit words
+} ggml_metal_kargs_cmp_bits;
+
 typedef struct {
     int32_t  ne00;
     int32_t  ne01;
@@ -529,6 +541,11 @@ typedef struct {
     uint64_t nb33;
     int32_t  n_kv_max;
     int32_t  n_kv_max_padded;
+    // parallel scan (see kernel_flash_attn_ext_vec_idx_scan): the mask row is cut into n_chunks chunks of chunk_len
+    int32_t  chunk_len;
+    int32_t  n_chunks;
+    int32_t  cap;    // list entries kept per chunk
+    int32_t  n_rows; // ne31*ne32*ne33
 } ggml_metal_kargs_flash_attn_ext_vec_idx;
 
 typedef struct {
@@ -1063,7 +1080,27 @@ typedef struct {
     uint64_t nb81;   // pend_gb
     uint64_t nb82;
     uint64_t nb83;
+    float    pro_eps;   // prologue: rms_norm eps of q and k
+    float    pro_scale; // prologue: scale of q and k after the norm
+    uint64_t nbb1;      // prologue: strides of beta (alpha uses the same strides)
+    uint64_t nbb2;
+    uint64_t nbb3;
 } ggml_metal_kargs_gated_delta_net;
+
+typedef struct {
+    int32_t  C;        // channels
+    int32_t  n_t;      // new tokens per seq
+    int32_t  n_conv;   // state columns (d_conv - 1)
+    uint64_t state_sc; // state: stride between channels, columns and seqs (in floats)
+    uint64_t state_sj;
+    uint64_t state_ss;
+    uint64_t x_st;     // x: stride between tokens and seqs (in floats)
+    uint64_t x_ss;
+    uint64_t w_sc;     // weights: stride between channels (in floats)
+    uint64_t store_sc; // store: stride between channels, columns and seqs (in floats)
+    uint64_t store_sj;
+    uint64_t store_ss;
+} ggml_metal_kargs_ssm_conv_state;
 
 typedef struct {
     int32_t  ne00;

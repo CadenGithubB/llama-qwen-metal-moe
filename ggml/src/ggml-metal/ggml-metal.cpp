@@ -307,9 +307,17 @@ static size_t ggml_backend_metal_buffer_type_get_alloc_size(ggml_backend_buffer_
             {
                 res *= 2;
             } break;
+        case GGML_OP_LIGHTNING_INDEXER:
+            {
+                res += ggml_metal_op_lightning_indexer_extra(tensor);
+            } break;
         case GGML_OP_TOP_K:
             {
                 res += ggml_metal_op_top_k_extra(tensor);
+            } break;
+        case GGML_OP_UNARY:
+            {
+                res += ggml_metal_op_scale_silu_extra(tensor);
             } break;
         case GGML_OP_CONV_2D:
             {
@@ -646,7 +654,13 @@ static void ggml_backend_metal_graph_optimize(ggml_backend_t backend, ggml_cgrap
 
     // keep the MoE weighted-reduction inputs alive until the fused output so the
     // allocator cannot reuse them while the fused kernel is still reading them
+    // put the nodes of the recurrent-layer fusions next to each other first
+    ggml_metal_fusion_gather(params->user_data, params->add_alloc_dep, cgraph);
+
     ggml_metal_fusion_add_alloc_deps(params->user_data, params->add_alloc_dep, cgraph);
+
+    // the indexer that reads its keys through the index list needs that list and the rows alive
+    ggml_metal_op_lightning_indexer_add_alloc_deps(params->user_data, params->add_alloc_dep, cgraph);
 
     ggml_metal_t ctx = (ggml_metal_t)backend->context;
 

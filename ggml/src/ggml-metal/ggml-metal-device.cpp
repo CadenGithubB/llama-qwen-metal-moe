@@ -513,10 +513,49 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_lightning_indexe
         ggml_metal_cv_t cv = ggml_metal_cv_init();
 
         ggml_metal_cv_set_int16(cv, nh, FC_LIGHTNING_INDEXER + 0);
+        ggml_metal_cv_set_bool (cv, false, FC_LIGHTNING_INDEXER + 1);
 
         res = ggml_metal_library_compile_pipeline(lib, base, name, cv);
 
         ggml_metal_cv_free(cv);
+    }
+
+    return res;
+}
+
+// the indexer reading its keys as f16 rows picked by an index list
+ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_lightning_indexer_gather(
+        ggml_metal_library_t lib,
+        const ggml_tensor * op) {
+    GGML_ASSERT(op->op == GGML_OP_LIGHTNING_INDEXER);
+
+    char name[256];
+
+    const int16_t nh = op->src[0]->ne[1];
+
+    snprintf(name, 256, "kernel_lightning_indexer_f16_nh=%d_gather=1", nh);
+
+    ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
+    if (!res.pipeline) {
+        ggml_metal_cv_t cv = ggml_metal_cv_init();
+
+        ggml_metal_cv_set_int16(cv, nh, FC_LIGHTNING_INDEXER + 0);
+        ggml_metal_cv_set_bool (cv, true, FC_LIGHTNING_INDEXER + 1);
+
+        res = ggml_metal_library_compile_pipeline(lib, "kernel_lightning_indexer_f16", name, cv);
+
+        ggml_metal_cv_free(cv);
+    }
+
+    return res;
+}
+
+ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_lightning_indexer_cmp(ggml_metal_library_t lib) {
+    const char * name = "kernel_lightning_indexer_cmp";
+
+    ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
+    if (!res.pipeline) {
+        res = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
     }
 
     return res;
@@ -757,7 +796,18 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_rwkv(ggml_metal_
     return res;
 }
 
-ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_gated_delta_net(ggml_metal_library_t lib, const ggml_tensor * op) {
+ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_ssm_conv_state(ggml_metal_library_t lib) {
+    const char * name = "kernel_ssm_conv_state_silu_f32";
+
+    ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
+    if (!res.pipeline) {
+        res = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
+    }
+
+    return res;
+}
+
+ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_gated_delta_net(ggml_metal_library_t lib, const ggml_tensor * op, bool pro) {
     char base[256];
     char name[256];
 
@@ -777,7 +827,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_gated_delta_net(
     GGML_ASSERT(ne20 % 32 == 0);
 
     snprintf(base, 256, "kernel_gated_delta_net_%s_%d", ggml_type_name(op->src[0]->type), nsg);
-    snprintf(name, 256, "%s_ne20=%d_ne30=%d_K=%d_rep=%d", base, ne20, ne30, K, replay ? 1 : 0);
+    snprintf(name, 256, "%s_ne20=%d_ne30=%d_K=%d_rep=%d_pro=%d", base, ne20, ne30, K, replay ? 1 : 0, pro ? 1 : 0);
 
     ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
     if (!res.pipeline) {
@@ -787,6 +837,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_gated_delta_net(
         ggml_metal_cv_set_int16(cv, ne30,   FC_GATED_DELTA_NET + 1);
         ggml_metal_cv_set_int16(cv, K,      FC_GATED_DELTA_NET + 2);
         ggml_metal_cv_set_bool (cv, replay, FC_GATED_DELTA_NET + 3);
+        ggml_metal_cv_set_bool (cv, pro,    FC_GATED_DELTA_NET + 4);
 
         res = ggml_metal_library_compile_pipeline(lib, base, name, cv);
 
@@ -1763,6 +1814,16 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_top_k_radix(ggml
     return res;
 }
 
+// M1 fork: a kernel that needs no function constants, by its name
+ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_by_name(ggml_metal_library_t lib, const char * name) {
+    ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
+    if (!res.pipeline) {
+        res = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
+    }
+
+    return res;
+}
+
 ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_top_k_merge(ggml_metal_library_t lib, const ggml_tensor * op) {
     assert(op->op == GGML_OP_TOP_K);
 
@@ -2055,6 +2116,20 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_r
     }
 
     GGML_UNUSED(op);
+
+    return res;
+}
+
+// the stages of the parallel index build: scan, merge, cmp, poison
+ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_vec_idx_stage(ggml_metal_library_t lib, const char * stage) {
+    char name[256];
+
+    snprintf(name, 256, "kernel_flash_attn_ext_vec_idx_%s", stage);
+
+    ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
+    if (!res.pipeline) {
+        res = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
+    }
 
     return res;
 }

@@ -43,6 +43,9 @@ typedef enum ggml_metal_fusion_id {
     GGML_METAL_FUSION_MOE_REDUCE,   // MUL + expert VIEWs + ADD chain (MoE output reduction)
     GGML_METAL_FUSION_SSM_CONV_SILU, // SSM_CONV + UNARY (silu)
     GGML_METAL_FUSION_MUL_MAT_ADD,  // MUL_MAT + ADD (residual added in the few-row MMA store)
+    GGML_METAL_FUSION_SCALE_SILU,   // M1 fork: SCALE + VIEW + UNARY (silu of the leading part; the scaled vector stays an output)
+    GGML_METAL_FUSION_SSM_CONV_STATE, // CONCAT + CPY + SSM_CONV + UNARY (silu): conv state of a recurrent layer
+    GGML_METAL_FUSION_GDN_PROLOGUE,   // q/k RMS_NORM + SCALE, gate ADD + SOFTPLUS + MUL, beta SIGMOID, GATED_DELTA_NET + CPY
 } ggml_metal_fusion_id;
 
 struct ggml_metal_fusion; // defined in ggml-metal-fusion.cpp
@@ -51,6 +54,13 @@ typedef struct ggml_metal_fusion ggml_metal_fusion;
 
 // access the fusion identifier without exposing the full pattern definition
 ggml_metal_fusion_id ggml_metal_fusion_get_id(const struct ggml_metal_fusion * fusion);
+
+// move the nodes of the recurrent-layer fusions next to each other (conv state, gdn prologue) and add the
+// alloc dependencies that keep their inputs alive until the fused kernel runs. call before graph optimize
+void ggml_metal_fusion_gather(
+        void * user_data,
+        void (*add_alloc_dep)(void *, struct ggml_tensor *, struct ggml_tensor *),
+        struct ggml_cgraph * gf);
 
 // apply any alloc-dependencies required by the fused kernels during graph optimize
 void ggml_metal_fusion_add_alloc_deps(

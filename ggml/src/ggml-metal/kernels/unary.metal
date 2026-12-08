@@ -465,3 +465,67 @@ typedef decltype(kernel_geglu_quick<float>) kernel_geglu_quick_t;
 
 template [[host_name("kernel_geglu_quick_f32")]] kernel kernel_geglu_quick_t kernel_geglu_quick<float>;
 template [[host_name("kernel_geglu_quick_f16")]] kernel kernel_geglu_quick_t kernel_geglu_quick<half>;
+
+// M1 fork: SCALE + UNARY(silu) of the leading part of the scaled vector, two outputs:
+//   dst [0, n)  = scale*x + bias
+//   dst2[0, n2) = silu(dst[0, n2))
+// same float4 expressions as kernel_unary_impl<float4, float4, float4> (OP_UNARY_NUM_SCALE, OP_UNARY_NUM_SILU)
+kernel void kernel_scale_silu_f32_4(
+        constant ggml_metal_kargs_scale_silu & args,
+        device const char * src0,
+        device       char * dst,
+        device       char * dst2,
+        uint3   tgpig[[threadgroup_position_in_grid]],
+        ushort3 tpitg[[thread_position_in_threadgroup]],
+        ushort3   ntg[[threads_per_threadgroup]]) {
+    const int i0 = tgpig.x*ntg.x + tpitg.x;
+
+    if (i0 >= args.n) {
+        return;
+    }
+
+    device const float4 * src0_ptr = (device const float4 *) (src0);
+    device       float4 * dst_ptr  = (device       float4 *) (dst);
+    device       float4 * dst2_ptr = (device       float4 *) (dst2);
+
+    const float4 x = (float4) src0_ptr[i0];
+    const float4 v = ggml_metal_unary_cast<float4>(args.scale * x + args.bias);
+
+    dst_ptr[i0] = v;
+
+    if (i0 < args.n2) {
+        dst2_ptr[i0] = ggml_metal_unary_cast<float4>(v / (1 + exp(-v)));
+    }
+}
+
+// self-check (GGML_METAL_HC_SCALE_SILU_VERIFY): compare dst (plain path) with ref (fused kernel) bit by bit;
+// on any difference dst is filled with NaN, which makes the output plainly wrong
+kernel void kernel_cmp_bits_u32(
+        constant ggml_metal_kargs_cmp_bits & args,
+        device       uint * dst,
+        device const uint * ref,
+        ushort  tiitg[[thread_index_in_threadgroup]],
+        ushort3 ntg[[threads_per_threadgroup]]) {
+    threadgroup int tflag[256];
+
+    int bad = 0;
+    for (int i = tiitg; i < args.n; i += ntg.x) {
+        if (dst[i] != ref[i]) {
+            bad = 1;
+        }
+    }
+    tflag[tiitg] = bad;
+
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    int any = 0;
+    for (int t = 0; t < (int) ntg.x; ++t) {
+        any |= tflag[t];
+    }
+
+    if (any) {
+        for (int i = tiitg; i < args.n; i += ntg.x) {
+            dst[i] = 0x7fc00000u;
+        }
+    }
+}

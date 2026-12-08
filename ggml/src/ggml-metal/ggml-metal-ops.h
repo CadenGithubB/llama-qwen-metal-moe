@@ -53,6 +53,9 @@ size_t ggml_metal_op_argmax_extra(const struct ggml_tensor * op);
 bool ggml_metal_op_top_k_use_radix(const struct ggml_tensor * op);
 
 size_t ggml_metal_op_top_k_extra(const struct ggml_tensor * op);
+size_t ggml_metal_op_scale_silu_extra(const struct ggml_tensor * op);
+size_t ggml_metal_op_lightning_indexer_extra(const struct ggml_tensor * op);
+void ggml_metal_op_lightning_indexer_add_alloc_deps(void * user_data, void (*add_alloc_dep)(void *, struct ggml_tensor *, struct ggml_tensor *), struct ggml_cgraph * gf);
 
 size_t ggml_metal_op_conv_2d_extra_tmp(const struct ggml_tensor * op);
 

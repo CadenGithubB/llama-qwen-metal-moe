@@ -474,3 +474,55 @@ kernel void kernel_ssm_scan_ssd_mma_f32(
         threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
     }
 }
+
+// conv state of a recurrent layer (build_conv_state, d_conv 4), fused:
+// CONCAT(state, x^T) -> store of the last 3 columns -> SSM_CONV -> SILU
+// one thread per (channel, seq). a thread reads the window of its channel before it stores,
+// so the store may be the state itself
+kernel void kernel_ssm_conv_state_silu_f32(
+        constant ggml_metal_kargs_ssm_conv_state & args,
+        device const float * state,
+        device const float * x,
+        device const float * w,
+        device       float * store,
+        device       float * dst,
+        uint3 tgpig[[threadgroup_position_in_grid]],
+        uint3 tpitg[[thread_position_in_threadgroup]],
+        uint3   ntg[[threads_per_threadgroup]]) {
+    const int c = tgpig.x*ntg.x + tpitg.x;
+    const int s = tgpig.y;
+
+    if (c >= args.C) {
+        return;
+    }
+
+    device const float * st = state + s*args.state_ss + c*args.state_sc;
+
+    float w0 = st[0];
+    float w1 = st[args.state_sj];
+    float w2 = st[2*args.state_sj];
+
+    device const float * wc = w + c*args.w_sc;
+    const float4 wv = float4(wc[0], wc[1], wc[2], wc[3]);
+
+    device const float * xs = x   + s*args.x_ss + c;
+    device       float * ds = dst + (uint64_t) s*args.n_t*args.C + c;
+
+    for (int t = 0; t < args.n_t; ++t) {
+        const float xt = xs[t*args.x_st];
+
+        const float sumf = dot(float4(w0, w1, w2, xt), wv);
+
+        ds[t*args.C] = sumf/(1.0f + exp(-sumf));
+
+        w0 = w1;
+        w1 = w2;
+        w2 = xt;
+    }
+
+    device float * so = store + s*args.store_ss + c*args.store_sc;
+
+    so[0]               = w0;
+    so[args.store_sj]   = w1;
+    so[2*args.store_sj] = w2;
+}

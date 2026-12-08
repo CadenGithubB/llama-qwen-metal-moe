@@ -358,6 +358,219 @@ kernel void kernel_flash_attn_ext_vec_idx(
     }
 }
 
+// Parallel form of kernel_flash_attn_ext_vec_idx for long mask rows (single-token decode at depth).
+// The serial kernel scans a whole mask row in one threadgroup. Here the row is cut into chunks, one threadgroup
+// per chunk: the scan kernel writes each chunk's finite positions (ascending) and their count into a scratch
+// area, and the merge kernel copies them to their place in the final list. The final list is the same as the
+// serial kernel's: ascending positions, clamped to n_kv_max, padded with -1. Only integers are produced here.
+//
+// scratch layout (ints): [n_rows*n_chunks*cap chunk lists][n_rows*n_chunks counts][n_rows*n_kv_max_padded verify list][n_rows*256 verify flags]
+kernel void kernel_flash_attn_ext_vec_idx_scan(
+        constant ggml_metal_kargs_flash_attn_ext_vec_idx & args,
+        device const half * mask,
+        device       int  * scratch,
+        uint3   tgpig[[threadgroup_position_in_grid]],
+        ushort  tiitg[[thread_index_in_threadgroup]],
+        ushort3 ntg[[threads_per_threadgroup]]) {
+    constexpr short NW = N_SIMDWIDTH;
+    constexpr short NLOCAL = 32;
+
+    const int c  = tgpig[0];
+    const int r  = tgpig[1];
+    const int i1 = r % args.ne31;
+    const int i2 = (r / args.ne31) % args.ne32;
+    const int i3 = r / (args.ne31*args.ne32);
+
+    device const half * pm = (device const half *) ((device const char *) mask + i1*args.nb31 + i2*args.nb32 + i3*args.nb33);
+
+    device int * plist = scratch + ((int64_t) r*args.n_chunks + c)*args.cap;
+    device int * pcnt  = scratch + (int64_t) args.n_rows*args.n_chunks*args.cap + (int64_t) r*args.n_chunks;
+
+    const int c0  = c*args.chunk_len;
+    const int c1  = min(args.ne30, c0 + args.chunk_len);
+    const int len = c1 - c0;
+    const int q   = len/ntg.x;
+    const int rem = len%ntg.x;
+
+    // each thread handles a contiguous slice of the chunk
+    const int r0 = c0 + q*tiitg + min((int) tiitg, rem);
+    const int r1 = r0 + q + (tiitg < rem ? 1 : 0);
+
+    int cnt = 0;
+    int nloc = 0;
+    int local[NLOCAL];
+    for (int i = r0; i < r1; ++i) {
+        if (isfinite((float) pm[i])) {
+            if (nloc < NLOCAL) {
+                local[nloc] = i;
+                nloc++;
+            }
+            cnt++;
+        }
+    }
+
+    const short sgitg = tiitg/NW;
+    const short tiisg = tiitg%NW;
+
+    threadgroup int tcount[8];
+
+    const int sg_sum = simd_sum(cnt);
+    if (tiisg == 0) {
+        tcount[sgitg] = sg_sum;
+    }
+
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    int total = 0;
+    for (short s = 0; s < ntg.x/NW; ++s) {
+        total += tcount[s];
+    }
+
+    int sg_base = 0;
+    for (short s = 0; s < sgitg; ++s) {
+        sg_base += tcount[s];
+    }
+
+    int incl = cnt;
+    for (int d = 1; d < NW; d <<= 1) {
+        const int v = simd_shuffle_up(incl, d);
+        if (tiisg >= d) {
+            incl += v;
+        }
+    }
+    const int base = sg_base + (incl - cnt);
+
+    // entries past n_kv_max can never reach the final list
+    const int lim = min(args.cap, args.n_kv_max);
+
+    int j = 0;
+    for (; j < nloc && base + j < lim; ++j) {
+        plist[base + j] = local[j];
+    }
+
+    if (cnt > nloc && base + nloc < lim) {
+        int j2 = 0;
+        for (int i = r0; i < r1; ++i) {
+            if (isfinite((float) pm[i])) {
+                if (j2 >= nloc) {
+                    plist[base + j2] = i;
+                }
+                j2++;
+                if (base + j2 >= lim) {
+                    break;
+                }
+            }
+        }
+    }
+
+    if (tiitg == 0) {
+        pcnt[c] = total;
+    }
+}
+
+kernel void kernel_flash_attn_ext_vec_idx_merge(
+        constant ggml_metal_kargs_flash_attn_ext_vec_idx & args,
+        device const int * scratch,
+        device       int * idx,
+        uint3   tgpig[[threadgroup_position_in_grid]],
+        ushort  tiitg[[thread_index_in_threadgroup]],
+        ushort3 ntg[[threads_per_threadgroup]]) {
+    const int c = tgpig[0];
+    const int r = tgpig[1];
+
+    device const int * plist = scratch + ((int64_t) r*args.n_chunks + c)*args.cap;
+    device const int * pcnt  = scratch + (int64_t) args.n_rows*args.n_chunks*args.cap + (int64_t) r*args.n_chunks;
+    device       int * pidx  = idx + (int64_t) r*args.n_kv_max_padded;
+
+    // place of this chunk in the final list: after the entries of all earlier chunks.
+    // thread 0 adds up the counts once and shares the result with the threadgroup
+    threadgroup int tg_base;
+    threadgroup int tg_total;
+
+    if (tiitg == 0) {
+        int b = 0;
+        for (int i = 0; i < c; ++i) {
+            b += pcnt[i];
+        }
+        int t = b;
+        if (c == 0) {
+            for (int i = 0; i < args.n_chunks; ++i) {
+                t += pcnt[i];
+            }
+        }
+        tg_base  = b;
+        tg_total = t;
+    }
+
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    const int base = tg_base;
+
+    const int cnt = pcnt[c];
+    const int lim = min(cnt, max(0, args.n_kv_max - base));
+
+    for (int j = tiitg; j < lim; j += ntg.x) {
+        pidx[base + j] = plist[j];
+    }
+
+    // pad the tail of the list with -1 (chunk 0 only: tg_total is the count of the whole row there)
+    if (c == 0) {
+        const int count = min(tg_total, args.n_kv_max);
+        for (int i = count + tiitg; i < args.n_kv_max_padded; i += ntg.x) {
+            pidx[i] = -1;
+        }
+    }
+}
+
+// self-check (GGML_METAL_FA_IDX_VERIFY): compare the merged list with the serial kernel's list; on any difference
+// the whole list is set to -1, which makes the attention output plainly wrong
+kernel void kernel_flash_attn_ext_vec_idx_cmp(
+        constant ggml_metal_kargs_flash_attn_ext_vec_idx & args,
+        device const int * idx,
+        device       int * scratch,
+        uint3   tgpig[[threadgroup_position_in_grid]],
+        ushort  tiitg[[thread_index_in_threadgroup]],
+        ushort3 ntg[[threads_per_threadgroup]]) {
+    const int r = tgpig[0];
+
+    const int64_t off_old  = (int64_t) args.n_rows*args.n_chunks*args.cap + (int64_t) args.n_rows*args.n_chunks;
+    const int64_t off_flag = off_old + (int64_t) args.n_rows*args.n_kv_max_padded;
+
+    device const int * pidx = idx + (int64_t) r*args.n_kv_max_padded;
+    device const int * pold = scratch + off_old + (int64_t) r*args.n_kv_max_padded;
+
+    int bad = 0;
+    for (int i = tiitg; i < args.n_kv_max_padded; i += ntg.x) {
+        if (pidx[i] != pold[i]) {
+            bad = 1;
+        }
+    }
+    scratch[off_flag + (int64_t) r*256 + tiitg] = bad; // at most 256 threads per threadgroup
+}
+
+kernel void kernel_flash_attn_ext_vec_idx_poison(
+        constant ggml_metal_kargs_flash_attn_ext_vec_idx & args,
+        device const int * scratch,
+        device       int * idx,
+        uint3   tgpig[[threadgroup_position_in_grid]],
+        ushort  tiitg[[thread_index_in_threadgroup]],
+        ushort3 ntg[[threads_per_threadgroup]]) {
+    const int r = tgpig[0];
+
+    const int64_t off_flag = (int64_t) args.n_rows*args.n_chunks*args.cap + (int64_t) args.n_rows*args.n_chunks + (int64_t) args.n_rows*args.n_kv_max_padded;
+
+    int bad = 0;
+    for (int t = 0; t < (int) ntg.x; ++t) {
+        bad |= scratch[off_flag + (int64_t) r*256 + t];
+    }
+    if (bad) {
+        device int * pidx = idx + (int64_t) r*args.n_kv_max_padded;
+        for (int i = tiitg; i < args.n_kv_max_padded; i += ntg.x) {
+            pidx[i] = -1;
+        }
+    }
+}
+
 constant int32_t FC_flash_attn_ext_vec_reduce_DV  [[function_constant(FC_FLASH_ATTN_EXT_VEC_REDUCE + 0)]];
 constant int32_t FC_flash_attn_ext_vec_reduce_NWG [[function_constant(FC_FLASH_ATTN_EXT_VEC_REDUCE + 1)]];
 
@@ -403,7 +616,9 @@ kernel void kernel_flash_attn_ext_vec_reduce(
 #undef DV
 }
 
-constant short FC_lightning_indexer_nh [[function_constant(FC_LIGHTNING_INDEXER + 0)]];
+constant short FC_lightning_indexer_nh     [[function_constant(FC_LIGHTNING_INDEXER + 0)]];
+// M1 fork: the keys are rows of k picked by the index list kidx (the GET_ROWS that produced K is not run)
+constant bool  FC_lightning_indexer_gather [[function_constant(FC_LIGHTNING_INDEXER + 1)]];
 
 template<
     typename kd4x4_t,
@@ -416,6 +631,7 @@ kernel void kernel_lightning_indexer(
         device const char * w,
         device const char * m,
         device       char * dst,
+        device const char * kidx,
         uint3  tgpig[[threadgroup_position_in_grid]],
         ushort tiitg[[thread_index_in_threadgroup]],
         ushort tiisg[[thread_index_in_simdgroup]],
@@ -448,7 +664,10 @@ kernel void kernel_lightning_indexer(
         half4x4 tmp;
 
         if (i_kv_0 + ik < args.n_kv) {
-            device const kd4x4_t * kr = (device const kd4x4_t *) (k + (i_kv_0 + ik)*args.nbk2 + i_stream*args.nbk3);
+            // gather: key i is row kidx[i] of k; otherwise it is row i
+            const int64_t row = FC_lightning_indexer_gather ? (int64_t) ((device const int32_t *) kidx)[i_kv_0 + ik] : (int64_t) (i_kv_0 + ik);
+
+            device const kd4x4_t * kr = (device const kd4x4_t *) (k + row*args.nbk2 + i_stream*args.nbk3);
 
             deq_k(kr + i16/nl_k, i16%nl_k, tmp);
         } else {
@@ -539,6 +758,40 @@ kernel void kernel_lightning_indexer(
 
                 pd[ik] = score + (float) pm[ik];
             }
+        }
+    }
+}
+
+// self-check (GGML_METAL_INDEXER_GATHER_VERIFY): compare the scores of the gather form (ref) with the scores of the
+// regular form (dst) bit by bit; on any difference dst is filled with NaN, which makes the output plainly wrong
+kernel void kernel_lightning_indexer_cmp(
+        constant ggml_metal_kargs_lightning_indexer & args,
+        device       float * dst,
+        device const float * ref,
+        ushort  tiitg[[thread_index_in_threadgroup]],
+        ushort3 ntg[[threads_per_threadgroup]]) {
+    const int n = args.n_kv*args.n_batch;
+
+    threadgroup int tflag[256];
+
+    int bad = 0;
+    for (int i = tiitg; i < n; i += ntg.x) {
+        if (as_type<uint>(dst[i]) != as_type<uint>(ref[i])) {
+            bad = 1;
+        }
+    }
+    tflag[tiitg] = bad;
+
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    int any = 0;
+    for (int t = 0; t < (int) ntg.x; ++t) {
+        any |= tflag[t];
+    }
+
+    if (any) {
+        for (int i = tiitg; i < n; i += ntg.x) {
+            dst[i] = as_type<float>(0x7fc00000u);
         }
     }
 }
