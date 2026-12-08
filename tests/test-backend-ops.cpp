@@ -14373,7 +14373,7 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
 
     // cpg: two-step top-k of 1..8 wide rows (9 rows keep the single-threadgroup kernel), with and without ties
     for (int64_t nr : {1, 2, 3, 4, 5, 8, 9}) {
-        for (int64_t n : {65600, 65601, 262400}) {
+        for (int64_t n : {65535, 65536, 65600, 65601, 262400}) {
             for (int k : {33, 512}) {
                 test_cases.emplace_back(new test_top_k(GGML_TYPE_F32, {n, nr, 1, 1}, k));
                 test_cases.emplace_back(new test_top_k(GGML_TYPE_F32, {n, nr, 1, 1}, k, true));
