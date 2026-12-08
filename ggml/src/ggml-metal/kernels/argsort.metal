@@ -506,6 +506,10 @@ kernel void kernel_top_k_two_chunk(
     const uint tid   = tpitg.x;
     const uint ntg_x = ntg.x; // 1024
 
+    // cpg: row tgpig.y of the scores has its own candidates and flags (row 0: the offsets are 0)
+    src0 = (device const float *) ((device const char *) src0 + args.nb01*tgpig.y);
+    scr += GGML_METAL_TOP_K_TWO_NSCR(top_k)*tgpig.y;
+
     const uint C    = (ncols + GGML_METAL_TOP_K_TWO_NW - 1)/GGML_METAL_TOP_K_TWO_NW;
     const uint wlo  = MIN(g*C, ncols);
     const uint whi  = MIN(wlo + C, ncols);
@@ -642,6 +646,11 @@ kernel void kernel_top_k_two_final(
     const uint wg    = tid >> 5u;
     const uint nslot = GGML_METAL_TOP_K_TWO_NW*top_k;
 
+    // cpg: row tgpig.x (the row index the single-threadgroup selection uses) has its own candidates and result
+    scr += GGML_METAL_TOP_K_TWO_NSCR(top_k)*tgpig.x;
+    device int32_t * dst_all = dst;
+    dst += top_k*tgpig.x;
+
     // did any chunk overflow?
     if (tid < 32) {
         const uint any = simd_sum(scr[2*nslot + tid]);
@@ -766,7 +775,7 @@ kernel void kernel_top_k_two_final(
         }
     }
 
-    ggml_top_k_radix_row(args, src0, dst, histo, sh_bucket, sh_above, tgpig, tpitg, ntg);
+    ggml_top_k_radix_row(args, src0, dst_all, histo, sh_bucket, sh_above, tgpig, tpitg, ntg);
 }
 
 // self-check (GGML_METAL_TOP_K_TWO_VERIFY): dst holds the single-threadgroup result and ref the two-step one.
@@ -777,7 +786,7 @@ kernel void kernel_top_k_two_cmp(
         device const int32_t * ref,
         ushort tiitg[[thread_index_in_threadgroup]],
         ushort3 ntg[[threads_per_threadgroup]]) {
-    const int n = args.top_k;
+    const int n = args.top_k*args.ne01; // cpg: every row
 
     uint bad = 0;
     for (int i = tiitg; i < n; i += ntg.x) {

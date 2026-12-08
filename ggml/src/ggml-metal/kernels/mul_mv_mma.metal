@@ -314,6 +314,190 @@ template [[host_name("kernel_mul_mv_mma_q8_0_f32_nt1_rt1")]] kernel mul_mv_mma_t
 template [[host_name("kernel_mul_mv_mma_q8_0_f32_nt2_rt1")]] kernel mul_mv_mma_t kernel_mul_mv_mma_blk<2, 1, mul_mv_mma_q8_0>;
 template [[host_name("kernel_mul_mv_mma_q8_0_f32_nt4_rt1")]] kernel mul_mv_mma_t kernel_mul_mv_mma_blk<4, 1, mul_mv_mma_q8_0>;
 
+// cpg: the few-row q8_0 kernel with SCALE + silu in its store (the gate of qwen4exp at 2..8 tokens).
+// The body is a copy of kernel_mul_mv_mma_blk, statement for statement: keep them the same.
+constant bool FC_mul_mv_mma_post_verify_ [[function_constant(FC_MUL_MV_MMA + 6)]];
+constant bool FC_mul_mv_mma_post_verify = is_function_constant_defined(FC_mul_mv_mma_post_verify_) ? FC_mul_mv_mma_post_verify_ : false;
+
+// cpg: mul_mv_mma_store (same reduction, same order) with SCALE and silu in the store: dst = scale*sum + bias for every
+// row, dst2 = silu of it for the first n_post rows of each token (dst2 is n_post wide). The float4 expressions are those of
+// kernel_unary_impl<float4> / kernel_scale_silu_f32_4 on four copies of sum, lane 0 is kept. One src1 batch only (i1m = 0).
+template<short NT, short RT>
+inline void mul_mv_mma_store_post(
+        thread float (&acc)[RT][NT][2],
+        constant ggml_metal_kargs_mul_mv_ext & args,
+        constant ggml_metal_kargs_mul_mv_post & pargs,
+        device char * dst,
+        device char * dst2,
+        threadgroup char * shmem,
+        thread const mul_mv_mma_tile & tile, ushort tiisg, ushort sgitg) {
+    const short NSG = FC_mul_mv_mma_nsg;
+
+    threadgroup float * red = (threadgroup float *) shmem;
+
+    FOR_UNROLL (short rt = 0; rt < RT; ++rt) {
+        FOR_UNROLL (short t = 0; t < NT; ++t) {
+            red[((sgitg*RT + rt)*NT + t)*64 + 2*tiisg + 0] = acc[rt][t][0];
+            red[((sgitg*RT + rt)*NT + t)*64 + 2*tiisg + 1] = acc[rt][t][1];
+        }
+    }
+
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    device float * dst_f32  = (device float *) dst;
+    device float * dst2_f32 = (device float *) dst2;
+
+    for (short idx = sgitg*32 + tiisg; idx < RT*NT*64; idx += NSG*32) {
+        float sum = 0.0f;
+        for (short sg = 0; sg < NSG; ++sg) {
+            sum += red[sg*(RT*NT*64) + idx];
+        }
+
+        const short rt = idx/(NT*64);
+        const short t  = (idx/64) % NT;
+        const short l  = (idx % 64)/2;
+        const short e  = idx % 2;
+
+        const int r0 = tile.i01 + 8*t  + mul_mv_mma_lane_fm(l);
+        const int r1 = tile.i11 + 8*rt + mul_mv_mma_lane_fn(l) + e;
+
+        if (r0 < args.ne01 && r1 < args.ne11) {
+            const uint64_t i  = (uint64_t) r1*args.ne0 + r0;
+            const uint64_t i2 = (uint64_t) r1*pargs.n_post + r0;
+
+            const float4 x4 = float4(sum);
+            const float4 v4 = pargs.scale * x4 + pargs.bias;
+            const float4 s4 = v4 / (1 + exp(-v4));
+
+            if (FC_mul_mv_mma_post_verify) {
+                // self-check: dst and dst2 already hold the results of the plain path; NaN on any difference
+                if (as_type<uint>(dst_f32[i]) != as_type<uint>(v4[0])) {
+                    dst_f32[i] = as_type<float>(0x7fc00000u);
+                }
+                if (r0 < pargs.n_post && as_type<uint>(dst2_f32[i2]) != as_type<uint>(s4[0])) {
+                    dst2_f32[i2] = as_type<float>(0x7fc00000u);
+                }
+            } else {
+                dst_f32[i] = v4[0];
+                if (r0 < pargs.n_post) {
+                    dst2_f32[i2] = s4[0];
+                }
+            }
+        }
+    }
+}
+
+template<short NT, short RT, typename Q>
+kernel void kernel_mul_mv_mma_blk_post(
+        constant ggml_metal_kargs_mul_mv_ext & args,
+        device const char * src0,
+        device const char * src1,
+        device       char * dst,
+        device       char * dst2,
+        constant ggml_metal_kargs_mul_mv_post & pargs,
+        threadgroup  char * shmem [[threadgroup(0)]],
+        uint3  tgpig[[threadgroup_position_in_grid]],
+        ushort tiisg[[thread_index_in_simdgroup]],
+        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+    const short NSG = FC_mul_mv_mma_nsg;
+
+    const mul_mv_mma_tile tile = mul_mv_mma_tile_init<NT, RT>(args, tgpig, tiisg);
+
+    device const ushort * x[NT];
+    FOR_UNROLL (short t = 0; t < NT; ++t) {
+        x[t] = (device const ushort *) mul_mv_mma_src0_row(tile, args, src0, t) + Q::a_off(tile.fn);
+    }
+
+    device const float2 * y[RT][2];
+    FOR_UNROLL (short rt = 0; rt < RT; ++rt) {
+        FOR_UNROLL (short e = 0; e < 2; ++e) {
+            y[rt][e] = (device const float2 *) (mul_mv_mma_src1_row(tile, args, src1, rt, e) + Q::b_off(tile.fm));
+        }
+    }
+
+    float acc[RT][NT][2] = {};
+
+    const int nb = FC_mul_mv_mma_ne00/Q::qk;
+
+    // a block is d, then the quants
+    constexpr short us_blk = sizeof(typename Q::block)/2;
+
+    typename Q::quants q[NT];
+    float  d[NT];
+    float2 b0[RT][2];
+    float2 b1[RT][2];
+
+    const int ib0 = min((int) sgitg, nb - 1);
+    load_mma_blk_a<Q, NT>(x, ib0*us_blk, tile.fn, q, d);
+    load_mma_blk_b<Q, RT>(y, ib0, b0, b1);
+
+    for (int ib = sgitg; ib < nb; ib += NSG) {
+        typename Q::quants qc[NT];
+        float  dc[NT];
+        float2 b0c[RT][2];
+        float2 b1c[RT][2];
+
+        FOR_UNROLL (short t = 0; t < NT; ++t) {
+            qc[t] = Q::prep(q[t]);
+            dc[t] = d[t];
+        }
+        FOR_UNROLL (short rt = 0; rt < RT; ++rt) {
+            FOR_UNROLL (short e = 0; e < 2; ++e) {
+                b0c[rt][e] = b0[rt][e];
+                b1c[rt][e] = Q::prep_b1(b1[rt][e]);
+            }
+        }
+
+        const int ibn = min(ib + NSG, nb - 1);
+        load_mma_blk_a<Q, NT>(x, ibn*us_blk, tile.fn, q, d);
+        load_mma_blk_b<Q, RT>(y, ibn, b0, b1);
+
+        simdgroup_float8x8 mp[RT][NT];
+        FOR_UNROLL (short rt = 0; rt < RT; ++rt) {
+            FOR_UNROLL (short t = 0; t < NT; ++t) {
+                mp[rt][t] = make_filled_simdgroup_matrix<float, 8>(0.0f);
+            }
+        }
+
+        FOR_UNROLL (short s = 0; s < 4; ++s) {
+            simdgroup_float8x8 mb[RT];
+            FOR_UNROLL (short rt = 0; rt < RT; ++rt) {
+                const float2 v0 = Q::b1_step(s) ? b1c[rt][0] : b0c[rt][0];
+                const float2 v1 = Q::b1_step(s) ? b1c[rt][1] : b0c[rt][1];
+                mb[rt].thread_elements()[0] = Q::y_step(s) ? v0.y : v0.x;
+                mb[rt].thread_elements()[1] = Q::y_step(s) ? v1.y : v1.x;
+            }
+
+            FOR_UNROLL (short t = 0; t < NT; ++t) {
+                const half2 h = Q::frag(qc[t], s);
+
+                simdgroup_half8x8 ma;
+                ma.thread_elements()[0] = h.x;
+                ma.thread_elements()[1] = h.y;
+
+                FOR_UNROLL (short rt = 0; rt < RT; ++rt) {
+                    simdgroup_multiply_accumulate(mp[rt][t], ma, mb[rt], mp[rt][t]);
+                }
+            }
+        }
+
+        FOR_UNROLL (short t = 0; t < NT; ++t) {
+            FOR_UNROLL (short rt = 0; rt < RT; ++rt) {
+                acc[rt][t][0] = fma(dc[t], mp[rt][t].thread_elements()[0], acc[rt][t][0]);
+                acc[rt][t][1] = fma(dc[t], mp[rt][t].thread_elements()[1], acc[rt][t][1]);
+            }
+        }
+    }
+
+    mul_mv_mma_store_post<NT, RT>(acc, args, pargs, dst, dst2, shmem, tile, tiisg, sgitg);
+}
+
+typedef decltype(kernel_mul_mv_mma_blk_post<4, 1, mul_mv_mma_q8_0>) mul_mv_mma_post_t;
+
+template [[host_name("kernel_mul_mv_mma_q8_0_f32_nt1_rt1_post")]] kernel mul_mv_mma_post_t kernel_mul_mv_mma_blk_post<1, 1, mul_mv_mma_q8_0>;
+template [[host_name("kernel_mul_mv_mma_q8_0_f32_nt2_rt1_post")]] kernel mul_mv_mma_post_t kernel_mul_mv_mma_blk_post<2, 1, mul_mv_mma_q8_0>;
+template [[host_name("kernel_mul_mv_mma_q8_0_f32_nt4_rt1_post")]] kernel mul_mv_mma_post_t kernel_mul_mv_mma_blk_post<4, 1, mul_mv_mma_q8_0>;
+
 // q5_K scale and min of sub-block j from the 12 packed bytes, held as 3 words
 inline float2 mul_mv_mma_q5_K_scale_min(thread const uint * w, short j) {
     if (j < 4) {

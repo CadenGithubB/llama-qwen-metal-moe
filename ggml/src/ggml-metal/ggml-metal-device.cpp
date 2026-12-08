@@ -997,6 +997,54 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_mma_auto(
     return pipeline;
 }
 
+// cpg: the few-row q8_0 kernel with SCALE + silu in its store; same tiling (nsg, nt) as the plain kernel would get
+ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_mma_post(ggml_metal_library_t lib, const ggml_tensor * op, bool verify) {
+    GGML_ASSERT(op->src[0]->type == GGML_TYPE_Q8_0 && op->src[1]->type == GGML_TYPE_F32);
+
+    ggml_metal_mma_tiling tiling = ggml_metal_op_mul_mat_mma_tiling(op);
+    GGML_ASSERT(tiling.rt == 1);
+
+    // the simdgroup count the plain kernel ends up with on this device (it fixes the order of the sum)
+    const ggml_metal_pipeline_with_params plain = ggml_metal_library_get_pipeline_mul_mv_mma_auto(lib, op, false);
+
+    const int nsg  = plain.nsg;
+    const int nt   = tiling.nt;
+    const int ne00 = op->src[0]->ne[0];
+
+    char base[256];
+    char name[256];
+
+    snprintf(base, 256, "kernel_mul_mv_mma_q8_0_f32_nt%d_rt1_post", nt);
+    snprintf(name, 256, "%s_nsg=%d_ne00=%d%s", base, nsg, ne00, verify ? "_verify=1" : "");
+
+    ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
+    if (!res.pipeline) {
+        ggml_metal_cv_t cv = ggml_metal_cv_init();
+
+        ggml_metal_cv_set_int32(cv, ne00,  FC_MUL_MV_MMA + 4);
+        ggml_metal_cv_set_int16(cv, nsg,   FC_MUL_MV_MMA + 0);
+        ggml_metal_cv_set_int16(cv, 1,     FC_MUL_MV_MMA + 1);
+        ggml_metal_cv_set_int16(cv, 1,     FC_MUL_MV_MMA + 2);
+        ggml_metal_cv_set_int16(cv, 1,     FC_MUL_MV_MMA + 3);
+        ggml_metal_cv_set_bool (cv, false, FC_MUL_MV_MMA + 5);
+        if (verify) {
+            ggml_metal_cv_set_bool(cv, true, FC_MUL_MV_MMA + 6);
+        }
+
+        res = ggml_metal_library_compile_pipeline(lib, base, name, cv);
+
+        ggml_metal_cv_free(cv);
+    }
+
+    res.nsg  = nsg;
+    res.smem = ggml_metal_mul_mv_mma_smem(nsg, nt, 1);
+
+    res.nr0 = GGML_METAL_MMA_TILE*nt;
+    res.nr1 = GGML_METAL_MMA_TILE;
+
+    return res;
+}
+
 ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_mma(ggml_metal_library_t lib, const ggml_tensor * op, int nsg, int nt, int rt, bool add) {
     char base[256];
     char name[256];

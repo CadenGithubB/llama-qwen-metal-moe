@@ -1251,13 +1251,30 @@ static bool ggml_metal_fusion_check_mul_mv_post(
     }
 
     // one token: the plain path is the mat-vec kernel
-    if (x->ne[1] != 1 || x->ne[2] != 1 || x->ne[3] != 1 || w->ne[2] != 1 || w->ne[3] != 1) {
+    // cpg: 2..8 tokens: the plain path is the few-row MMA kernel (q8_0, one 8-token tile), which gets the same store.
+    // GGML_METAL_GATE_FOLD_ROWS_OFF=1 keeps the merge for one token only (read once).
+    if (x->ne[2] != 1 || x->ne[3] != 1 || w->ne[2] != 1 || w->ne[3] != 1) {
         return false;
+    }
+    if (x->ne[1] != 1) {
+        static const bool rows_off = getenv("GGML_METAL_GATE_FOLD_ROWS_OFF") != nullptr;
+        if (rows_off) {
+            return false;
+        }
+        if (x->ne[1] < 2 || x->ne[1] > 8 || !ggml_metal_op_mul_mat_use_mma(mm) ||
+            ggml_metal_mul_mv_mma_rt(mm) != 1 || ggml_metal_mul_mv_mma_kind(w->type, 1) != GGML_METAL_MMA_KIND_BLK) {
+            return false;
+        }
+        // the view takes the leading rows of every token: same token stride, the silu output is dense
+        if (view->ne[1] != scale->ne[1] || view->ne[2] != 1 || view->ne[3] != 1 || view->nb[1] != scale->nb[1] ||
+            scale->ne[2] != 1 || scale->ne[3] != 1) {
+            return false;
+        }
     }
     if (!w->data || !x->data || !scale->data || !silu->data) {
         return false;
     }
-    if (!ggml_is_contiguous(scale) || !ggml_is_contiguous(view) || !ggml_is_contiguous(silu)) {
+    if (!ggml_is_contiguous(scale) || (x->ne[1] == 1 && !ggml_is_contiguous(view)) || !ggml_is_contiguous(silu)) {
         return false;
     }
     if (ggml_nelements(scale) >= 32768) {
