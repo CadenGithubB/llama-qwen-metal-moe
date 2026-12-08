@@ -655,6 +655,13 @@ constant bool  FC_lightning_indexer_gather [[function_constant(FC_LIGHTNING_INDE
 // from those rows; the halves are the ones the staging would have copied, so the scores are the same bits.
 constant bool  FC_lightning_indexer_direct_ [[function_constant(FC_LIGHTNING_INDEXER + 3)]];
 constant bool  FC_lightning_indexer_direct = is_function_constant_defined(FC_lightning_indexer_direct_) ? FC_lightning_indexer_direct_ : false;
+// M1 fork: gather form only, NH <= NHPTG/2 and NHPTG % NH == 0. A multiply round has NHPTG head rows; upstream fills
+// NH of them with one query's heads and the rest with zeros. Here the rows hold the heads of NHPTG/NH queries, so one
+// round scores that many queries. Each product element depends only on its own head row and key column, and each
+// query's score is accumulated over the NHPTG rows with weights that are zero outside its own rows, as upstream's are
+// outside the NH heads.
+constant bool  FC_lightning_indexer_pack_ [[function_constant(FC_LIGHTNING_INDEXER + 4)]];
+constant bool  FC_lightning_indexer_pack = is_function_constant_defined(FC_lightning_indexer_pack_) ? FC_lightning_indexer_pack_ : false;
 
 template<
     typename kd4x4_t,
@@ -781,6 +788,98 @@ kernel void kernel_lightning_indexer(
 
     const int i_batch_0 = tgpig.y*NBPTG;
     const int n_batch   = min((int) NBPTG, args.n_batch - i_batch_0);
+
+    if (FC_lightning_indexer_gather && FC_lightning_indexer_pack) {
+        const short NQR = NHPTG/NH; // queries per round
+
+        // head weights per query: zero outside the query's own NH rows
+        threadgroup float swq[NHPTG*NHPTG];
+
+        for (short ib = 0; ib < n_batch; ib += NQR) {
+            // stage the Q tile [DK, NHPTG]: row iq*NH + ih is head ih of query ib + iq, rows of missing queries are zero
+            for (short i = tiitg; i < NHPTG*DK4; i += NTG) {
+                const short ir = i/DK4;
+                const short i4 = i%DK4;
+                const short iq = ir/NH;
+                const short ih = ir%NH;
+
+                if (ib + iq < n_batch) {
+                    device const char * pq = q + (i_batch_0 + ib + iq)*args.nbq2 + i_stream*args.nbq3;
+
+                    device const float4 * q4 = (device const float4 *) (pq + ih*args.nbq1);
+
+                    sq4[ir*DK4 + i4] = half4(q4[i4]);
+                } else {
+                    sq4[ir*DK4 + i4] = half4(0.0h);
+                }
+            }
+
+            for (short i = tiitg; i < NQR*NHPTG; i += NTG) {
+                const short iq = i/NHPTG;
+                const short ir = i%NHPTG;
+
+                float v = 0.0f;
+                if (ir/NH == iq && ib + iq < n_batch) {
+                    device const char * pw = w + (i_batch_0 + ib + iq)*args.nbw1 + i_stream*args.nbw3;
+
+                    v = ((device const float *) pw)[ir%NH];
+                }
+
+                swq[i] = v;
+            }
+
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+
+            simdgroup_float8x8 mqk = make_filled_simdgroup_matrix<float, 8>(0.0f);
+
+            FOR_UNROLL (short i = 0; i < DK8; ++i) {
+                simdgroup_half8x8 mq;
+
+                simdgroup_load(mq, sq + 8*i, DK, 0, false);
+                simdgroup_multiply_accumulate(mqk, mq, mk[i], mqk);
+            }
+
+            threadgroup float * pqk = sqk + sgitg*NHPTG*NKPSG;
+
+            simdgroup_store(mqk, pqk, NKPSG, 0, false);
+            simdgroup_barrier(mem_flags::mem_threadgroup);
+
+            // one lane per key: for each query of the round, ReLU, apply the head weight and accumulate over the rows
+            // (same statements, in the same places relative to the barrier, as the upstream loop below)
+            float score[NHPTG];
+            for (short iq = 0; iq < NQR; ++iq) {
+                score[iq] = 0.0f;
+            }
+
+            if (tiisg < NKPSG) {
+                for (short iq = 0; iq < NQR; ++iq) {
+                    FOR_UNROLL (short ih = 0; ih < NHPTG; ++ih) {
+                        score[iq] += max(pqk[ih*NKPSG + tiisg], 0.0f)*swq[iq*NHPTG + ih];
+                    }
+                }
+            }
+
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+
+            if (tiisg < NKPSG) {
+                const int ik = i_kv + tiisg;
+                if (ik < args.n_kv) {
+                    for (short iq = 0; iq < NQR; ++iq) {
+                        if (ib + iq < n_batch) {
+                            const int i_batch = i_batch_0 + ib + iq;
+
+                            device const half  * pm = (device const half  *) (m   + i_batch*args.nbm1 + (i_stream % args.mask_ne3)*args.nbm3);
+                            device       float * pd = (device       float *) (dst + i_batch*args.nb1  + i_stream*args.nb3);
+
+                            pd[ik] = score[iq] + (float) pm[ik];
+                        }
+                    }
+                }
+            }
+        }
+
+        return;
+    }
 
     for (short ib = 0; ib < n_batch; ++ib) {
         const int i_batch = i_batch_0 + ib;
