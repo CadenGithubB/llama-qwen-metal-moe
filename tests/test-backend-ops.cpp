@@ -6504,6 +6504,166 @@ struct test_ssm_conv_state : public test_case {
     }
 };
 
+// M1 fork: the pooled key of a k-pool indexer (qwen4exp build_qsa_sel): the raw keys are stored into f16 cache rows,
+// then the mean of k cache rows per pool is taken by GET_ROWS + CONT + ADD x (k-1) + SCALE (the Metal kpool mean
+// fusion). with tail, the mean is normed, rotated and stored into the pooled half of its rep row, as in the model.
+// pattern: 0 = members next to each other, 1 = scattered cells in random order, 2 = the last pool is the padded
+// dummy entry of a decode step (one cell k times)
+struct test_kpool_mean : public test_case {
+    const int64_t ne0;     // key width
+    const int64_t k;       // rows per pool
+    const int64_t n_new;   // pools
+    const int64_t n_tok;   // raw keys stored in this graph
+    const int     pattern;
+    const bool    tail;
+
+    static constexpr int64_t n_cells = 96;
+
+    std::vector<ggml_tensor *> verify;
+
+    std::string op_desc(ggml_tensor * t) override {
+        GGML_UNUSED(t);
+        return "KPOOL_MEAN";
+    }
+
+    bool run_whole_graph() override { return true; }
+    std::vector<ggml_tensor *> fusion_test_nodes() override { return verify; }
+
+    // without the tail the mean must be the same bits as on the CPU
+    double max_err(ggml_backend_t backend) override {
+        GGML_UNUSED(backend);
+        return tail ? max_nmse_err() : 0.0;
+    }
+    double err(const float * a, const float * b, size_t n) override {
+        if (tail) {
+            return nmse(a, b, n);
+        }
+        size_t bad = 0;
+        for (size_t i = 0; i < n; ++i) {
+            bad += memcmp(&a[i], &b[i], sizeof(float)) != 0;
+        }
+        return (double) bad;
+    }
+
+    std::string vars() override {
+        return VARS_TO_STR6(ne0, k, n_new, n_tok, pattern, tail);
+    }
+
+    test_kpool_mean(int64_t ne0 = 128, int64_t k = 4, int64_t n_new = 1, int64_t n_tok = 1, int pattern = 0, bool tail = false)
+        : ne0(ne0), k(k), n_new(n_new), n_tok(n_tok), pattern(pattern), tail(tail) {}
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        verify.clear();
+
+        ggml_tensor * cache = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, 2*ne0, n_cells);
+        ggml_set_name(cache, "cache");
+
+        // store the raw keys (key | zero) into their cells
+        ggml_tensor * k_raw  = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, ne0, n_tok);
+        ggml_tensor * k_idxs = ggml_new_tensor_1d(ctx, GGML_TYPE_I64, n_tok);
+        ggml_set_name(k_idxs, "k_idxs");
+        ggml_tensor * pzero  = ggml_fill(ctx, ggml_new_tensor_2d(ctx, GGML_TYPE_F32, ne0, n_tok), 0.0f);
+        ggml_tensor * st     = ggml_set_rows(ctx, cache, ggml_concat(ctx, k_raw, pzero, 0), k_idxs);
+        if (gf) {
+            ggml_build_forward_expand(gf, st);
+        }
+
+        ggml_tensor * key    = ggml_view_2d(ctx, cache, ne0, n_cells, cache->nb[1], 0);
+        ggml_tensor * pooled = ggml_view_2d(ctx, cache, ne0, n_cells, cache->nb[1], ggml_row_size(cache->type, ne0));
+
+        ggml_tensor * ids = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, k, n_new);
+        ggml_set_name(ids, "pool_ids");
+        ggml_tensor * flat = ggml_reshape_1d(ctx, ids, k*n_new);
+
+        ggml_tensor * rows = ggml_get_rows(ctx, key, flat);
+        rows = ggml_reshape_3d(ctx, rows, ne0, k, n_new);
+
+        ggml_tensor * mean = nullptr;
+        for (int64_t i = 0; i < k; ++i) {
+            ggml_tensor * slice = ggml_view_2d(ctx, rows, ne0, n_new, rows->nb[2], i*rows->nb[1]);
+            mean = mean ? ggml_add(ctx, mean, slice) : ggml_cont(ctx, slice);
+        }
+        mean = ggml_scale(ctx, mean, 1.0f/(float) k);
+        ggml_set_name(mean, "mean");
+
+        if (!tail) {
+            verify.push_back(mean);
+            return mean;
+        }
+
+        ggml_tensor * w   = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, ne0);
+        ggml_tensor * pos = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, n_new);
+        ggml_tensor * rep = ggml_new_tensor_1d(ctx, GGML_TYPE_I64, n_new);
+        ggml_set_name(pos, "pos");
+        ggml_set_name(rep, "rep");
+
+        ggml_tensor * x = ggml_mul(ctx, ggml_rms_norm(ctx, mean, 1e-6f), w);
+        x = ggml_reshape_3d(ctx, x, ne0, 1, n_new);
+        x = ggml_rope_ext(ctx, x, pos, nullptr, (int) ne0, GGML_ROPE_TYPE_NEOX, 0, 10000.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+        x = ggml_reshape_2d(ctx, x, ne0, n_new);
+
+        ggml_tensor * out = ggml_set_rows(ctx, pooled, x, rep);
+        ggml_set_name(out, "out");
+        verify.push_back(out);
+        return out;
+    }
+
+    void initialize_tensors(ggml_context * ctx) override {
+        std::mt19937 rng(0x6b70 + (int) (ne0*131 + k*17 + n_new*7 + pattern));
+
+        // the cells of the raw keys, then the pools: they reuse those cells, so the mean reads rows stored just before
+        std::vector<int64_t> cells(n_cells);
+        for (int64_t i = 0; i < n_cells; ++i) {
+            cells[i] = i;
+        }
+        if (pattern == 1) {
+            std::shuffle(cells.begin(), cells.end(), rng);
+        }
+
+        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
+            if (t->op != GGML_OP_NONE || t->view_src != nullptr) {
+                continue;
+            }
+            if (strcmp(t->name, "k_idxs") == 0) {
+                std::vector<int64_t> data(n_tok);
+                for (int64_t i = 0; i < n_tok; ++i) {
+                    data[i] = cells[(5 + i) % n_cells];
+                }
+                ggml_backend_tensor_set(t, data.data(), 0, ggml_nbytes(t));
+            } else if (strcmp(t->name, "pool_ids") == 0) {
+                std::vector<int32_t> data(k*n_new);
+                for (int64_t j = 0; j < n_new; ++j) {
+                    for (int64_t m = 0; m < k; ++m) {
+                        const bool pad = pattern == 2 && j == n_new - 1;
+                        data[j*k + m] = (int32_t) (pad ? cells[n_cells - 1] : cells[(5 + j*k + m) % n_cells]);
+                    }
+                }
+                ggml_backend_tensor_set(t, data.data(), 0, ggml_nbytes(t));
+            } else if (strcmp(t->name, "rep") == 0) {
+                // each pool writes its own row
+                std::vector<int64_t> data(n_new);
+                for (int64_t j = 0; j < n_new; ++j) {
+                    data[j] = cells[(5 + j*k + k - 1) % n_cells];
+                }
+                if (pattern == 2) {
+                    data[n_new - 1] = cells[n_cells - 1];
+                }
+                ggml_backend_tensor_set(t, data.data(), 0, ggml_nbytes(t));
+            } else if (strcmp(t->name, "pos") == 0) {
+                std::vector<int32_t> data(n_new);
+                for (int64_t j = 0; j < n_new; ++j) {
+                    data[j] = (int32_t) (j*k + 3);
+                }
+                ggml_backend_tensor_set(t, data.data(), 0, ggml_nbytes(t));
+            } else if (strcmp(t->name, "cache") == 0) {
+                init_tensor_uniform(t, -4.0f, 4.0f);
+            } else {
+                init_tensor_uniform(t);
+            }
+        }
+    }
+};
+
 // the gated delta net of a recurrent layer and its inputs (build_recurrent_attn), with the nodes in the order of the
 // CUDA graph_optimize: q, k = rms_norm + scale of the conv output, the gate = softplus(alpha + dt)*a, beta = sigmoid
 // of its logits, the gdn, then the store of the new state and, with replay rollback, of the inputs
@@ -16433,6 +16593,29 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     test_cases.emplace_back(new test_ssm_conv_state(1000, 33, 1, true, false, 4, true));
     test_cases.emplace_back(new test_ssm_conv_state(6144, 4, 1, true, true,  4, false));
     test_cases.emplace_back(new test_ssm_conv_state(6144, 1, 2, true, false, 4, false));
+
+    // M1 fork: k-pool mean fusion (pooled indexer key); k = 5 is not fused
+    for (int64_t ne0 : { 128, 64, 32, 100 }) {
+        for (int64_t n_new : { 1, 2, 3, 5, 8 }) {
+            for (int pattern : { 0, 1, 2 }) {
+                test_cases.emplace_back(new test_kpool_mean(ne0, 4, n_new, 4, pattern, false));
+            }
+        }
+    }
+    for (int64_t n_new : { 1, 2, 4, 6, 7, 8 }) {
+        test_cases.emplace_back(new test_kpool_mean(128, 4, n_new, 1, 2, false));
+    }
+    for (int64_t k : { 2, 3, 5 }) {
+        for (int pattern : { 0, 1, 2 }) {
+            test_cases.emplace_back(new test_kpool_mean(128, k, 3, 4, pattern, false));
+        }
+    }
+    test_cases.emplace_back(new test_kpool_mean(256, 4, 2, 8, 1, false));
+    for (int64_t n_new : { 1, 2, 8 }) {
+        for (int pattern : { 0, 1, 2 }) {
+            test_cases.emplace_back(new test_kpool_mean(128, 4, n_new, 4, pattern, true));
+        }
+    }
 
     // gdn + its inputs + the stores fusion; with replay and 5 tokens, or without it and 65 tokens, it is not fused
     test_cases.emplace_back(new test_gdn_prologue(2,  2,  4, 1, true,  true,  false));
