@@ -1183,6 +1183,17 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_meta
                 nsg = N_SG_Q8_0;
                 nr0 = N_R0_Q8_0;
                 smem = 32*sizeof(float)*N_R0_Q8_0;
+
+                // M1 fork: a simdgroup covers 8 blocks (256 columns) per step, so for rows of at most 32 blocks the
+                // simdgroups past ceil(nb/8) never enter the loop and add +0.0 to the row total. Do not launch them:
+                // every thread that does work sums the same blocks, and the final sum sees the same 32 values.
+                {
+                    static const bool off = getenv("GGML_METAL_MV_NARROW_OFF") != nullptr;
+                    const int nb = ne00/32;
+                    if (!off && ne00 % 32 == 0 && nb >= 1 && nb <= 8*N_SG_Q8_0) {
+                        nsg = std::min((int) N_SG_Q8_0, (nb + 7)/8);
+                    }
+                }
             } break;
         case GGML_TYPE_MXFP4:
             {
