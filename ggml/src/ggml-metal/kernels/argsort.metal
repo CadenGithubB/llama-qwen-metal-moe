@@ -249,16 +249,18 @@ static inline uint ggml_top_k_f2ui(float x) {
     return y;
 }
 
-kernel void kernel_top_k_f32_i32(
+// M1 fork: the body of kernel_top_k_f32_i32 as a function (unchanged), so that the two-step kernel below
+// can fall back to it
+static inline void ggml_top_k_radix_row(
         constant   ggml_metal_kargs_top_k & args,
         device   const char * src0,
         device      int32_t * dst,
-        threadgroup atomic_uint * histo     [[threadgroup(0)]],
-        threadgroup        uint * sh_bucket [[threadgroup(1)]],
-        threadgroup        uint * sh_above  [[threadgroup(2)]],
-        uint3   tgpig[[threadgroup_position_in_grid]],
-        ushort3 tpitg[[thread_position_in_threadgroup]],
-        ushort3   ntg[[threads_per_threadgroup]]) {
+        threadgroup atomic_uint * histo,
+        threadgroup        uint * sh_bucket,
+        threadgroup        uint * sh_above,
+        uint3   tgpig,
+        ushort3 tpitg,
+        ushort3   ntg) {
 
     const uint ncols = args.ne00;
     const uint top_k = args.top_k;
@@ -424,6 +426,369 @@ kernel void kernel_top_k_f32_i32(
                 dst_row[pos] = (int32_t) i;
             }
             tt += simd_sum((uint) t);
+        }
+    }
+}
+
+kernel void kernel_top_k_f32_i32(
+        constant   ggml_metal_kargs_top_k & args,
+        device   const char * src0,
+        device      int32_t * dst,
+        threadgroup atomic_uint * histo     [[threadgroup(0)]],
+        threadgroup        uint * sh_bucket [[threadgroup(1)]],
+        threadgroup        uint * sh_above  [[threadgroup(2)]],
+        uint3   tgpig[[threadgroup_position_in_grid]],
+        ushort3 tpitg[[thread_position_in_threadgroup]],
+        ushort3   ntg[[threads_per_threadgroup]]) {
+    ggml_top_k_radix_row(args, src0, dst, histo, sh_bucket, sh_above, tgpig, tpitg, ntg);
+}
+
+// M1 fork: two-step top-k of a single wide row. The result (kept set and the order of the indices in dst) is
+// the same as kernel_top_k_f32_i32 run with 1024 threads.
+//
+// Order of the single-threadgroup kernel: elements above the threshold first, then the ties; within each,
+// warp-major (warp w owns the chunk [w*C, (w+1)*C), C = ceil(ncols/32)), then lane-major (lane = offset in
+// the chunk mod 32), then ascending column.
+//
+// Step 1 (one threadgroup per chunk): find the chunk's own top_k-th key and write every element at or above
+// it as a candidate (index, key), in (lane, column) order. Every element the whole row keeps is at or above
+// the top_k-th key of its own chunk, so it is a candidate. A chunk with more than top_k such elements (ties
+// at its threshold) raises its overflow flag instead.
+// Step 2 (one threadgroup): radix-select among the candidates and write them out by rank in candidate order,
+// which is the order above. With an overflow flag, or with more ties at the threshold than free slots (where
+// the upstream kernel ranks ties by column instead), it runs the upstream selection on the whole row.
+
+// pick the bucket holding the desired-th largest key; the 32 lanes of the first simdgroup must call this
+static inline void ggml_top_k_two_scan(
+        threadgroup atomic_uint * histo,
+        uint desired,
+        uint tid,
+        threadgroup uint * sh_bucket,
+        threadgroup uint * sh_above) {
+    const uint top = 255 - 8*tid;
+
+    uint c[8];
+    uint sum = 0;
+    for (uint j = 0; j < 8; ++j) {
+        c[j] = atomic_load_explicit(&histo[top - j], memory_order_relaxed);
+        sum += c[j];
+    }
+    uint acc = simd_prefix_exclusive_sum(sum);
+
+    const simd_vote::vote_t hit = simd_vote::vote_t(simd_ballot(acc + sum >= desired));
+    if (tid == (uint) ctz(hit)) {
+        uint b = top;
+        for (uint j = 0; j < 8; ++j) {
+            if (acc + c[j] >= desired) {
+                b = top - j;
+                break;
+            }
+            acc += c[j];
+        }
+        *sh_bucket = b;
+        *sh_above  = acc;
+    }
+}
+
+kernel void kernel_top_k_two_chunk(
+        constant   ggml_metal_kargs_top_k & args,
+        device  const float * src0,
+        device         uint * scr,
+        threadgroup atomic_uint * histo [[threadgroup(0)]],
+        threadgroup        uint * work  [[threadgroup(1)]],
+        threadgroup        uint * sh    [[threadgroup(2)]],
+        uint3   tgpig[[threadgroup_position_in_grid]],
+        ushort3 tpitg[[thread_position_in_threadgroup]],
+        ushort3   ntg[[threads_per_threadgroup]]) {
+    const uint ncols = args.ne00;
+    const uint top_k = args.top_k;
+    const uint g     = tgpig.x;
+    const uint tid   = tpitg.x;
+    const uint ntg_x = ntg.x; // 1024
+
+    const uint C    = (ncols + GGML_METAL_TOP_K_TWO_NW - 1)/GGML_METAL_TOP_K_TWO_NW;
+    const uint wlo  = MIN(g*C, ncols);
+    const uint whi  = MIN(wlo + C, ncols);
+    const uint wlen = whi - wlo;
+
+    device uint * cand = scr + 2*top_k*g;
+
+    // the chunk's top_k-th largest key (0 keeps everything in a chunk of at most top_k columns)
+    uint threshold = 0;
+
+    if (wlen > top_k) {
+        uint prefix  = 0;
+        uint desired = top_k;
+
+        for (int shift = 24; shift >= 0; shift -= 8) {
+            for (uint i = tid; i < 256; i += ntg_x) {
+                atomic_store_explicit(&histo[i], 0u, memory_order_relaxed);
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+
+            const uint hi_mask   = (shift + 8 >= 32) ? 0u : (0xFFFFFFFFu << uint(shift + 8));
+            const uint prefix_hi = prefix & hi_mask;
+
+            for (uint i = wlo + tid; i < whi; i += ntg_x) {
+                const uint key = ggml_top_k_f2ui(src0[i]);
+                if ((key & hi_mask) == prefix_hi) {
+                    atomic_fetch_add_explicit(&histo[(key >> uint(shift)) & 0xFFu], 1u, memory_order_relaxed);
+                }
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+
+            if (tid < 32) {
+                ggml_top_k_two_scan(histo, desired, tid, sh + 0, sh + 1);
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+
+            prefix  |= sh[0] << uint(shift);
+            desired -= sh[1];
+
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        }
+
+        threshold = prefix;
+    }
+
+    // candidates in (lane, column) order: thread (wg, lane) owns the columns wlo + lane + 32*s of the
+    // steps s in [s0, s1), so the rank of its first candidate is the count of the lanes before, plus the
+    // count of the threads of the same lane before
+    const uint lane  = tid & 31u;
+    const uint wg    = tid >> 5u;
+    const uint nstep = (wlen + 31) >> 5;
+    const uint S     = (nstep + 31) >> 5;
+    const uint s0    = MIN(wg*S, nstep);
+    const uint s1    = MIN(s0 + S, nstep);
+
+    uint c = 0;
+    for (uint s = s0; s < s1; ++s) {
+        const uint i = wlo + lane + 32u*s;
+        if (i < whi) {
+            c += (ggml_top_k_f2ui(src0[i]) >= threshold) ? 1u : 0u;
+        }
+    }
+    work[lane*32 + wg] = c;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    // simdgroup wg sums the counts of lane wg
+    {
+        const uint v = work[wg*32 + lane];
+        const uint e = simd_prefix_exclusive_sum(v);
+        const uint t = simd_sum(v);
+        work[1024 + wg*32 + lane] = e;
+        if (lane == 0) {
+            work[2048 + wg] = t;
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    if (tid < 32) {
+        const uint t  = work[2048 + tid];
+        const uint lb = simd_prefix_exclusive_sum(t);
+        const uint tt = simd_sum(t);
+        work[2080 + tid] = lb;
+        if (tid == 0) {
+            sh[2] = tt;
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    const uint total = sh[2];
+    const bool over  = total > top_k;
+
+    if (tid == 0) {
+        scr[2*top_k*GGML_METAL_TOP_K_TWO_NW + g] = over ? 1u : 0u;
+    }
+
+    if (!over) {
+        const uint base = work[2080 + lane] + work[1024 + lane*32 + wg];
+
+        uint n = 0;
+        for (uint s = s0; s < s1; ++s) {
+            const uint i = wlo + lane + 32u*s;
+            if (i < whi) {
+                const uint key = ggml_top_k_f2ui(src0[i]);
+                if (key >= threshold) {
+                    cand[2*(base + n) + 0] = i;
+                    cand[2*(base + n) + 1] = key;
+                    ++n;
+                }
+            }
+        }
+
+        // unused slots
+        for (uint j = total + tid; j < top_k; j += ntg_x) {
+            cand[2*j] = 0xFFFFFFFFu;
+        }
+    }
+}
+
+kernel void kernel_top_k_two_final(
+        constant   ggml_metal_kargs_top_k & args,
+        device   const char * src0,
+        device      int32_t * dst,
+        device   const uint * scr,
+        threadgroup atomic_uint * histo     [[threadgroup(0)]],
+        threadgroup        uint * sh_bucket [[threadgroup(1)]],
+        threadgroup        uint * sh_above  [[threadgroup(2)]],
+        uint3   tgpig[[threadgroup_position_in_grid]],
+        ushort3 tpitg[[thread_position_in_threadgroup]],
+        ushort3   ntg[[threads_per_threadgroup]]) {
+    const uint top_k = args.top_k;
+    const uint tid   = tpitg.x;
+    const uint ntg_x = ntg.x; // 1024
+    const uint lane  = tid & 31u;
+    const uint wg    = tid >> 5u;
+    const uint nslot = GGML_METAL_TOP_K_TWO_NW*top_k;
+
+    // did any chunk overflow?
+    if (tid < 32) {
+        const uint any = simd_sum(scr[2*nslot + tid]);
+        if (tid == 0) {
+            *sh_bucket = any;
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    const bool use_cand = *sh_bucket == 0;
+
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    if (use_cand) {
+        uint prefix  = 0;
+        uint desired = top_k;
+
+        for (int shift = 24; shift >= 0; shift -= 8) {
+            for (uint i = tid; i < 256; i += ntg_x) {
+                atomic_store_explicit(&histo[i], 0u, memory_order_relaxed);
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+
+            const uint hi_mask   = (shift + 8 >= 32) ? 0u : (0xFFFFFFFFu << uint(shift + 8));
+            const uint prefix_hi = prefix & hi_mask;
+
+            for (uint j = tid; j < nslot; j += ntg_x) {
+                if (scr[2*j] != 0xFFFFFFFFu) {
+                    const uint key = scr[2*j + 1];
+                    if ((key & hi_mask) == prefix_hi) {
+                        atomic_fetch_add_explicit(&histo[(key >> uint(shift)) & 0xFFu], 1u, memory_order_relaxed);
+                    }
+                }
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+
+            if (tid < 32) {
+                ggml_top_k_two_scan(histo, desired, tid, sh_bucket, sh_above);
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+
+            prefix  |= *sh_bucket << uint(shift);
+            desired -= *sh_above;
+
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        }
+
+        const uint threshold = prefix;
+
+        // simdgroup wg owns the candidates of chunk wg, 32 per step in candidate order
+        const uint nstep = (top_k + 31) >> 5;
+
+        uint ca = 0;
+        uint ct = 0;
+        for (uint s = 0; s < nstep; ++s) {
+            const uint p = 32u*s + lane;
+            if (p < top_k) {
+                const uint j = wg*top_k + p;
+                if (scr[2*j] != 0xFFFFFFFFu) {
+                    const uint key = scr[2*j + 1];
+                    ca += (key >  threshold) ? 1u : 0u;
+                    ct += (key == threshold) ? 1u : 0u;
+                }
+            }
+        }
+
+        const uint wca = simd_sum(ca);
+        const uint wct = simd_sum(ct);
+        if (lane == 0) {
+            atomic_store_explicit(&histo[wg],      wca, memory_order_relaxed);
+            atomic_store_explicit(&histo[32 + wg], wct, memory_order_relaxed);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        if (tid < 32) {
+            const uint sa = atomic_load_explicit(&histo[tid],      memory_order_relaxed);
+            const uint st = atomic_load_explicit(&histo[32 + tid], memory_order_relaxed);
+            const uint ea = simd_prefix_exclusive_sum(sa);
+            const uint et = simd_prefix_exclusive_sum(st);
+            atomic_store_explicit(&histo[tid],      ea, memory_order_relaxed);
+            atomic_store_explicit(&histo[32 + tid], et, memory_order_relaxed);
+            const uint ta = simd_sum(sa);
+            const uint tt = simd_sum(st);
+            if (tid == 0) {
+                *sh_bucket = ta; // total above the threshold
+                *sh_above  = tt; // total tied with the threshold
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        const uint above_total = *sh_bucket;
+        const uint tie_total   = *sh_above;
+        const uint base_wa = atomic_load_explicit(&histo[wg],      memory_order_relaxed);
+        const uint base_wt = above_total + atomic_load_explicit(&histo[32 + wg], memory_order_relaxed);
+
+        // everything shared has been read before the fallback below reuses it
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        if (tie_total <= top_k - above_total) {
+            uint ra = 0;
+            uint rt = 0;
+            for (uint s = 0; s < nstep; ++s) {
+                const uint p  = 32u*s + lane;
+                const uint j  = wg*top_k + MIN(p, top_k - 1);
+                const uint ix = scr[2*j];
+                const bool ok = p < top_k && ix != 0xFFFFFFFFu;
+                const uint key = scr[2*j + 1];
+                const bool a = ok && key >  threshold;
+                const bool t = ok && key == threshold;
+                const uint pa = base_wa + ra + simd_prefix_exclusive_sum((uint) a);
+                const uint pt = base_wt + rt + simd_prefix_exclusive_sum((uint) t);
+                if (a) {
+                    dst[pa] = (int32_t) ix;
+                }
+                if (t) {
+                    dst[pt] = (int32_t) ix;
+                }
+                ra += simd_sum((uint) a);
+                rt += simd_sum((uint) t);
+            }
+            return;
+        }
+    }
+
+    ggml_top_k_radix_row(args, src0, dst, histo, sh_bucket, sh_above, tgpig, tpitg, ntg);
+}
+
+// self-check (GGML_METAL_TOP_K_TWO_VERIFY): dst holds the single-threadgroup result and ref the two-step one.
+// On any difference dst is overwritten with index 0 everywhere, which is a plainly wrong selection.
+kernel void kernel_top_k_two_cmp(
+        constant ggml_metal_kargs_top_k & args,
+        device       int32_t * dst,
+        device const int32_t * ref,
+        ushort tiitg[[thread_index_in_threadgroup]],
+        ushort3 ntg[[threads_per_threadgroup]]) {
+    const int n = args.top_k;
+
+    uint bad = 0;
+    for (int i = tiitg; i < n; i += ntg.x) {
+        bad |= (dst[i] != ref[i]) ? 1u : 0u;
+    }
+
+    const uint any = simd_sum(bad);
+
+    if (any != 0) {
+        for (int i = tiitg; i < n; i += ntg.x) {
+            dst[i] = 0;
         }
     }
 }

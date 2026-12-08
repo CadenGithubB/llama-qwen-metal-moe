@@ -1339,6 +1339,12 @@ typedef struct {
     int32_t  top_k;  // k
 } ggml_metal_kargs_top_k;
 
+// M1 fork: two-step single-row top-k. Step 1: one threadgroup per warp chunk of the single-threadgroup kernel
+// keeps the chunk's top_k candidates (index, key). Step 2: one threadgroup selects from the 32*top_k candidates.
+#define GGML_METAL_TOP_K_TWO_NW          32                                // chunks = warps of the 1024-thread kernel
+#define GGML_METAL_TOP_K_TWO_NSCR(k)     (2*GGML_METAL_TOP_K_TWO_NW*(k) + GGML_METAL_TOP_K_TWO_NW) // uint32: candidates, then one overflow flag per chunk
+#define GGML_METAL_TOP_K_TWO_NWORK       (1024 + 1024 + 32 + 32)           // threadgroup scratch of step 1 in uint32
+
 // widths at or above this use the threadgroup FWHT kernel, one row per threadgroup
 // with GGML_METAL_FWHT_TG_NT threads, instead of one row per simdgroup
 #define GGML_METAL_FWHT_TG_MIN_N 512

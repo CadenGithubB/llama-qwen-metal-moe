@@ -7054,9 +7054,32 @@ bool ggml_metal_op_top_k_use_radix(const ggml_tensor * op) {
     return ncols > ggml_metal_op_top_k_bitonic_ncols_thold();
 }
 
-size_t ggml_metal_op_top_k_extra(const ggml_tensor * op) {
-    GGML_ASSERT(op->op == GGML_OP_TOP_K);
+// M1 fork: a lone wide row is selected in two steps (see kernel_top_k_two_* in argsort.metal):
+// 32 threadgroups each keep the candidates of one chunk, then one threadgroup selects among the candidates.
+// Same indices in the same order as the single-threadgroup kernel.
+static bool ggml_metal_op_top_k_two_verify(void) {
+    static const bool verify = getenv("GGML_METAL_TOP_K_TWO_VERIFY") != nullptr;
+    return verify;
+}
 
+static bool ggml_metal_op_top_k_use_two(const ggml_tensor * op) {
+    static const bool off = getenv("GGML_METAL_TOP_K_TWO_OFF") != nullptr;
+    if (off) {
+        return false;
+    }
+
+    const ggml_tensor * src = op->src[0];
+
+    return ggml_metal_op_top_k_use_radix(op) &&
+        src->type == GGML_TYPE_F32 && op->type == GGML_TYPE_I32 &&
+        src->ne[1] == 1 && src->ne[2] == 1 && src->ne[3] == 1 &&
+        op->ne[0] >= 1 && op->ne[0] <= 8192 &&
+        src->ne[0] >= 32768 && src->ne[0] <= (1 << 30) &&
+        src->ne[0] >= 2*GGML_METAL_TOP_K_TWO_NW*op->ne[0]; // every chunk holds at least 2*top_k columns
+}
+
+// bytes of the op output before the two-step scratch: what the upstream kernels use
+static size_t ggml_metal_op_top_k_base_bytes(const ggml_tensor * op) {
     const int64_t nrows = ggml_nrows(op->src[0]);
     const size_t tensor_bytes = ggml_nbytes(op);
 
@@ -7068,13 +7091,118 @@ size_t ggml_metal_op_top_k_extra(const ggml_tensor * op) {
         total = 2*sizeof(int32_t)*ggml_nelements(op->src[0]);
     }
 
-    return total - tensor_bytes;
+    return total;
+}
+
+size_t ggml_metal_op_top_k_extra(const ggml_tensor * op) {
+    GGML_ASSERT(op->op == GGML_OP_TOP_K);
+
+    size_t total = ggml_metal_op_top_k_base_bytes(op);
+
+    if (ggml_metal_op_top_k_use_two(op)) {
+        total = GGML_PAD(total, 16) + GGML_PAD(GGML_METAL_TOP_K_TWO_NSCR(op->ne[0])*sizeof(uint32_t), 16);
+        if (ggml_metal_op_top_k_two_verify()) {
+            total += GGML_PAD(ggml_nbytes(op), 16);
+        }
+    }
+
+    return total - ggml_nbytes(op);
+}
+
+static void ggml_metal_op_top_k_two(ggml_metal_op_t ctx, int idx) {
+    ggml_tensor * op = ctx->node(idx);
+
+    ggml_metal_library_t lib = ctx->lib;
+    ggml_metal_encoder_t enc = ctx->enc;
+
+    auto pipeline_chunk = ggml_metal_library_get_pipeline_top_k_two(lib, "chunk");
+    auto pipeline_final = ggml_metal_library_get_pipeline_top_k_two(lib, "final");
+
+    // the order of the result follows the 1024-thread layout of the single-threadgroup kernel
+    if (ggml_metal_pipeline_max_theads_per_threadgroup(ggml_metal_library_get_pipeline_top_k_radix(lib, op)) < 1024 ||
+        ggml_metal_pipeline_max_theads_per_threadgroup(pipeline_chunk) < 1024 ||
+        ggml_metal_pipeline_max_theads_per_threadgroup(pipeline_final) < 1024) {
+        ggml_metal_op_top_k_radix(ctx, idx);
+        return;
+    }
+
+    const bool verify = ggml_metal_op_top_k_two_verify();
+
+    GGML_TENSOR_LOCALS( int32_t, ne0, op->src[0], ne);
+    GGML_TENSOR_LOCALS(uint64_t, nb0, op->src[0], nb);
+
+    ggml_metal_kargs_top_k args = {
+        /*.ne00  =*/ ne00,
+        /*.ne01  =*/ ne01,
+        /*.ne02  =*/ ne02,
+        /*.ne03  =*/ ne03,
+        /*.nb01  =*/ nb01,
+        /*.nb02  =*/ nb02,
+        /*.nb03  =*/ nb03,
+        /*.top_k =*/ (int32_t) op->ne[0],
+    };
+
+    const ggml_metal_buffer_id bid_src = ggml_metal_get_buffer_id(op->src[0]);
+    const ggml_metal_buffer_id bid_dst = ggml_metal_get_buffer_id(op);
+
+    ggml_metal_buffer_id bid_scr = bid_dst;
+    bid_scr.offs += GGML_PAD(ggml_metal_op_top_k_base_bytes(op), 16);
+
+    // self-check: the two-step result goes after the scratch and is compared with the upstream result below
+    ggml_metal_buffer_id bid_out = bid_dst;
+    if (verify) {
+        ggml_metal_op_top_k_radix(ctx, idx);
+        ggml_metal_op_concurrency_reset(ctx);
+
+        bid_out = bid_scr;
+        bid_out.offs += GGML_PAD(GGML_METAL_TOP_K_TWO_NSCR(op->ne[0])*sizeof(uint32_t), 16);
+    }
+
+    const size_t smem_histo = GGML_PAD(256*sizeof(uint32_t), 16);
+    const size_t smem_one   = GGML_PAD(    sizeof(uint32_t), 16);
+
+    // step 1: every chunk keeps its candidates
+    ggml_metal_encoder_set_pipeline(enc, pipeline_chunk);
+    ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
+    ggml_metal_encoder_set_buffer  (enc, bid_src, 1);
+    ggml_metal_encoder_set_buffer  (enc, bid_scr, 2);
+    ggml_metal_encoder_set_threadgroup_memory_size(enc, smem_histo, 0);
+    ggml_metal_encoder_set_threadgroup_memory_size(enc, GGML_PAD(GGML_METAL_TOP_K_TWO_NWORK*sizeof(uint32_t), 16), 1);
+    ggml_metal_encoder_set_threadgroup_memory_size(enc, GGML_PAD(4*sizeof(uint32_t), 16), 2);
+    ggml_metal_encoder_dispatch_threadgroups(enc, GGML_METAL_TOP_K_TWO_NW, 1, 1, 1024, 1, 1);
+
+    // step 2 reads what step 1 wrote
+    ggml_metal_op_concurrency_reset(ctx);
+
+    ggml_metal_encoder_set_pipeline(enc, pipeline_final);
+    ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
+    ggml_metal_encoder_set_buffer  (enc, bid_src, 1);
+    ggml_metal_encoder_set_buffer  (enc, bid_out, 2);
+    ggml_metal_encoder_set_buffer  (enc, bid_scr, 3);
+    ggml_metal_encoder_set_threadgroup_memory_size(enc, smem_histo, 0);
+    ggml_metal_encoder_set_threadgroup_memory_size(enc, smem_one,   1);
+    ggml_metal_encoder_set_threadgroup_memory_size(enc, smem_one,   2);
+    ggml_metal_encoder_dispatch_threadgroups(enc, 1, 1, 1, 1024, 1, 1);
+
+    if (verify) {
+        ggml_metal_op_concurrency_reset(ctx);
+
+        auto pipeline = ggml_metal_library_get_pipeline_top_k_two(lib, "cmp");
+
+        ggml_metal_encoder_set_pipeline(enc, pipeline);
+        ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
+        ggml_metal_encoder_set_buffer  (enc, bid_dst, 1);
+        ggml_metal_encoder_set_buffer  (enc, bid_out, 2);
+        ggml_metal_encoder_dispatch_threadgroups(enc, 1, 1, 1, 32, 1, 1);
+    }
 }
 
 int ggml_metal_op_top_k(ggml_metal_op_t ctx, int idx) {
     ggml_tensor * op = ctx->node(idx);
 
-    if (ggml_metal_op_top_k_use_radix(op)) {
+    if (ggml_metal_op_top_k_use_two(op)) {
+        ggml_metal_op_top_k_two(ctx, idx);
+    } else if (ggml_metal_op_top_k_use_radix(op)) {
         ggml_metal_op_top_k_radix(ctx, idx);
     } else {
         ggml_metal_op_top_k_bitonic(ctx, idx);

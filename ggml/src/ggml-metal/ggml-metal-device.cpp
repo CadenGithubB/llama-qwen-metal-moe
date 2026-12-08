@@ -1828,6 +1828,20 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_by_name(ggml_met
     return res;
 }
 
+// M1 fork: the kernels of the two-step single-row top-k (chunk, final, cmp)
+ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_top_k_two(ggml_metal_library_t lib, const char * stage) {
+    char name[256];
+
+    snprintf(name, 256, "kernel_top_k_two_%s", stage);
+
+    ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
+    if (!res.pipeline) {
+        res = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
+    }
+
+    return res;
+}
+
 ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_top_k_merge(ggml_metal_library_t lib, const ggml_tensor * op) {
     assert(op->op == GGML_OP_TOP_K);
 
