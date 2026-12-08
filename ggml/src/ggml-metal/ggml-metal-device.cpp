@@ -533,7 +533,10 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_lightning_indexe
 
     const int16_t nh = op->src[0]->ne[1];
 
-    snprintf(name, 256, "kernel_lightning_indexer_f16_nh=%d_gather=1", nh);
+    // M1 fork: a simdgroup whose 8 keys are evenly spaced rows loads them straight from the rows (no staging)
+    static const bool direct = getenv("GGML_METAL_INDEXER_DIRECT_OFF") == nullptr;
+
+    snprintf(name, 256, "kernel_lightning_indexer_f16_nh=%d_gather=1_direct=%d", nh, direct ? 1 : 0);
 
     ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
     if (!res.pipeline) {
@@ -541,6 +544,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_lightning_indexe
 
         ggml_metal_cv_set_int16(cv, nh, FC_LIGHTNING_INDEXER + 0);
         ggml_metal_cv_set_bool (cv, true, FC_LIGHTNING_INDEXER + 1);
+        ggml_metal_cv_set_bool (cv, direct, FC_LIGHTNING_INDEXER + 3);
 
         res = ggml_metal_library_compile_pipeline(lib, "kernel_lightning_indexer_f16", name, cv);
 

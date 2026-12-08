@@ -619,6 +619,10 @@ kernel void kernel_flash_attn_ext_vec_reduce(
 constant short FC_lightning_indexer_nh     [[function_constant(FC_LIGHTNING_INDEXER + 0)]];
 // M1 fork: the keys are rows of k picked by the index list kidx (the GET_ROWS that produced K is not run)
 constant bool  FC_lightning_indexer_gather [[function_constant(FC_LIGHTNING_INDEXER + 1)]];
+// M1 fork: gather form only. A simdgroup whose NKPSG keys are evenly spaced rows of k loads its K tile straight
+// from those rows; the halves are the ones the staging would have copied, so the scores are the same bits.
+constant bool  FC_lightning_indexer_direct_ [[function_constant(FC_LIGHTNING_INDEXER + 3)]];
+constant bool  FC_lightning_indexer_direct = is_function_constant_defined(FC_lightning_indexer_direct_) ? FC_lightning_indexer_direct_ : false;
 
 template<
     typename kd4x4_t,
@@ -657,35 +661,84 @@ kernel void kernel_lightning_indexer(
     threadgroup half sk[NK * DK16 * 16];
     threadgroup half4x4 * sk4x4 = (threadgroup half4x4 *) sk;
 
-    for (short i = tiitg; i < NK*DK16; i += NTG) {
-        const short ik  = i/DK16;
-        const short i16 = i%DK16;
-
-        half4x4 tmp;
-
-        if (i_kv_0 + ik < args.n_kv) {
-            // gather: key i is row kidx[i] of k; otherwise it is row i
-            const int64_t row = FC_lightning_indexer_gather ? (int64_t) ((device const int32_t *) kidx)[i_kv_0 + ik] : (int64_t) (i_kv_0 + ik);
-
-            device const kd4x4_t * kr = (device const kd4x4_t *) (k + row*args.nbk2 + i_stream*args.nbk3);
-
-            deq_k(kr + i16/nl_k, i16%nl_k, tmp);
-        } else {
-            FOR_UNROLL (short j = 0; j < 4; ++j) {
-                tmp[j] = half4(0.0h);
-            }
-        }
-
-        sk4x4[i] = tmp;
-    }
-
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-
     // K tile of this simdgroup, transposed to [DK, NKPSG]
     simdgroup_half8x8 mk[DK8];
 
-    FOR_UNROLL (short i = 0; i < DK8; ++i) {
-        simdgroup_load(mk[i], sk + sgitg*NKPSG*DK + 8*i, DK, 0, true);
+    if (!(FC_lightning_indexer_gather && FC_lightning_indexer_direct)) {
+        for (short i = tiitg; i < NK*DK16; i += NTG) {
+            const short ik  = i/DK16;
+            const short i16 = i%DK16;
+
+            half4x4 tmp;
+
+            if (i_kv_0 + ik < args.n_kv) {
+                // gather: key i is row kidx[i] of k; otherwise it is row i
+                const int64_t row = FC_lightning_indexer_gather ? (int64_t) ((device const int32_t *) kidx)[i_kv_0 + ik] : (int64_t) (i_kv_0 + ik);
+
+                device const kd4x4_t * kr = (device const kd4x4_t *) (k + row*args.nbk2 + i_stream*args.nbk3);
+
+                deq_k(kr + i16/nl_k, i16%nl_k, tmp);
+            } else {
+                FOR_UNROLL (short j = 0; j < 4; ++j) {
+                    tmp[j] = half4(0.0h);
+                }
+            }
+
+            sk4x4[i] = tmp;
+        }
+
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        FOR_UNROLL (short i = 0; i < DK8; ++i) {
+            simdgroup_load(mk[i], sk + sgitg*NKPSG*DK + 8*i, DK, 0, true);
+        }
+    } else {
+        // are the keys of this simdgroup the rows r0, r0 + s, r0 + 2*s, ... with s > 0?
+        const short lk    = min(tiisg, (ushort) (NKPSG - 1));
+        const bool  valid = i_kv + lk < args.n_kv;
+        const int   row   = valid ? ((device const int32_t *) kidx)[i_kv + lk] : 0;
+        const int   r0    = simd_sum(tiisg == 0 ? row : 0);
+        const int   r1    = simd_sum(tiisg == 1 ? row : 0);
+        const int   s     = r1 - r0;
+        const uint  nbad  = simd_sum((valid && row == r0 + s*(int) lk) ? 0u : 1u);
+
+        if (nbad == 0 && s > 0) {
+            device const half * pk = (device const half *) (k + (int64_t) r0*args.nbk2 + i_stream*args.nbk3);
+
+            const ulong epr = (ulong) s*(args.nbk2/sizeof(half));
+
+            FOR_UNROLL (short i = 0; i < DK8; ++i) {
+                simdgroup_load(mk[i], pk + 8*i, epr, 0, true);
+            }
+        } else {
+            // stage the keys of this simdgroup as above
+            for (short i = tiisg; i < NKPSG*DK16; i += 32) {
+                const short ik  = i/DK16;
+                const short i16 = i%DK16;
+
+                half4x4 tmp;
+
+                if (i_kv + ik < args.n_kv) {
+                    const int64_t krow = (int64_t) ((device const int32_t *) kidx)[i_kv + ik];
+
+                    device const kd4x4_t * kr = (device const kd4x4_t *) (k + krow*args.nbk2 + i_stream*args.nbk3);
+
+                    deq_k(kr + i16/nl_k, i16%nl_k, tmp);
+                } else {
+                    FOR_UNROLL (short j = 0; j < 4; ++j) {
+                        tmp[j] = half4(0.0h);
+                    }
+                }
+
+                sk4x4[sgitg*NKPSG*DK16 + i] = tmp;
+            }
+
+            simdgroup_barrier(mem_flags::mem_threadgroup);
+
+            FOR_UNROLL (short i = 0; i < DK8; ++i) {
+                simdgroup_load(mk[i], sk + sgitg*NKPSG*DK + 8*i, DK, 0, true);
+            }
+        }
     }
 
     threadgroup half4   sq4[NHPTG*DK4];
