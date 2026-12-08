@@ -4082,7 +4082,6 @@ struct test_norm_mul_add : public test_case {
         std::array<int64_t, 4> affine_dims = { ne[0], 1, 1, 1 };
         ggml_tensor *          w           = ggml_new_tensor(ctx, type, 4, affine ? affine_dims.data() : ne.data());
         ggml_tensor *          b           = ggml_new_tensor(ctx, type, 4, affine ? affine_dims.data() : ne.data());
-        ggml_set_param(a); ggml_set_param(w); ggml_set_param(b);
         ggml_set_name(a, "a"); ggml_set_name(w, "w"); ggml_set_name(b, "b");
 
         // Use a, w and b early to avoid OP_NONE in graph
@@ -4767,6 +4766,124 @@ struct test_add_unary_mul : public test_case {
         ggml_set_name(out, "out");
 
         return out;
+    }
+};
+
+// M1 fork: first step of the hyper-connection gate of qwen4exp: a q8_0 mat-vec, SCALE of the result, silu of a
+// leading view, the tail read later through another view. Metal can run the first three in one kernel.
+struct test_mm_scale_view_silu : public test_case {
+    const ggml_type type_a;
+    const int64_t n_in;
+    const int64_t n_all;
+    const int64_t n_lo;
+    const int64_t nt;
+    const float scale;
+    const float bias;
+    const bool extra_mm_reader;
+
+    ggml_tensor * t_s   = nullptr;
+    ggml_tensor * t_h   = nullptr;
+    ggml_tensor * t_out = nullptr;
+
+    std::string op_desc(ggml_tensor * t) override {
+        GGML_UNUSED(t);
+        return "MM_SCALE_VIEW_SILU";
+    }
+
+    bool run_whole_graph() override { return true; }
+
+    std::string vars() override {
+        return VARS_TO_STR8(type_a, n_in, n_all, n_lo, nt, scale, bias, extra_mm_reader);
+    }
+
+    double max_nmse_err() override {
+        return 5e-4;
+    }
+
+    test_mm_scale_view_silu(ggml_type type_a, int64_t n_in, int64_t n_all, int64_t n_lo, int64_t nt, float scale, float bias, bool extra_mm_reader)
+        : type_a(type_a), n_in(n_in), n_all(n_all), n_lo(n_lo), nt(nt), scale(scale), bias(bias), extra_mm_reader(extra_mm_reader) {}
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * w = ggml_new_tensor_2d(ctx, type_a, n_in, n_all);
+        ggml_set_name(w, "w");
+        ggml_tensor * x = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n_in, nt);
+        ggml_set_name(x, "x");
+
+        ggml_tensor * a = ggml_mul_mat(ctx, w, x);
+        ggml_set_name(a, "a");
+
+        ggml_tensor * s = bias != 0.0f ? ggml_scale_bias(ctx, a, scale, bias) : ggml_scale(ctx, a, scale);
+        ggml_set_name(s, "s");
+
+        ggml_tensor * lo = ggml_view_2d(ctx, s, n_lo, nt, s->nb[1], 0);
+
+        ggml_tensor * h = ggml_silu(ctx, lo);
+        ggml_set_name(h, "h");
+
+        ggml_tensor * out = h;
+        if (n_all > n_lo) {
+            ggml_tensor * inj = ggml_view_2d(ctx, s, n_all - n_lo, nt, s->nb[1], n_lo*sizeof(float));
+            ggml_tensor * w2  = ggml_scale(ctx, ggml_sigmoid(ctx, inj), 2.0f);
+            out = ggml_concat(ctx, h, w2, 0);
+        }
+        if (extra_mm_reader) {
+            out = ggml_concat(ctx, out, ggml_sigmoid(ctx, a), 0);
+        }
+        ggml_set_name(out, "out");
+
+        t_s = s; t_h = h; t_out = out;
+
+        return out;
+    }
+
+    std::vector<ggml_tensor *> fusion_test_nodes() override { return { t_s, t_h, t_out }; }
+};
+
+// cpg (perf only): n_gate hyper-connection gates of qwen4exp in a chain, as a layer stack runs them:
+// xn -> MUL_MAT (q8_0 8192 -> 260) -> SCALE 1/4 -> silu of the first 256 rows -> MUL_MAT (q8_0 256 -> 8192) -> next gate.
+// One run of the graph is timed (op_size is huge so that the perf loop does not repeat the last node).
+struct test_gate_chain : public test_case {
+    const int64_t nt;
+    const int n_gate;
+
+    std::string op_desc(ggml_tensor * t) override {
+        GGML_UNUSED(t);
+        return "GATE_CHAIN";
+    }
+
+    bool run_whole_graph() override { return true; }
+
+    std::string vars() override {
+        return VARS_TO_STR2(nt, n_gate);
+    }
+
+    size_t op_size(ggml_tensor * t) override {
+        GGML_UNUSED(t);
+        return (size_t) 1 << 40;
+    }
+
+    test_gate_chain(int64_t nt, int n_gate) : nt(nt), n_gate(n_gate) {}
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * w_down = ggml_new_tensor_2d(ctx, GGML_TYPE_Q8_0, 8192, 260);
+        ggml_tensor * w_up   = ggml_new_tensor_2d(ctx, GGML_TYPE_Q8_0, 256, 8192);
+        ggml_tensor * x      = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 8192, nt);
+        ggml_set_name(w_down, "w_down"); ggml_set_name(w_up, "w_up"); ggml_set_name(x, "x");
+
+        ggml_tensor * cur = x;
+        for (int i = 0; i < n_gate; i++) {
+            ggml_tensor * a  = ggml_mul_mat(ctx, w_down, cur);
+            ggml_tensor * s  = ggml_scale(ctx, a, 0.25f);
+            ggml_tensor * lo = ggml_view_2d(ctx, s, 256, nt, s->nb[1], 0);
+            ggml_tensor * h  = ggml_silu(ctx, lo);
+            ggml_tensor * g  = ggml_mul_mat(ctx, w_up, h);
+            ggml_tensor * inj = ggml_view_2d(ctx, s, 4, nt, s->nb[1], 256*sizeof(float));
+            // the inject rows are read later, as in the model
+            cur = ggml_add(ctx, ggml_sigmoid(ctx, g), ggml_repeat(ctx, ggml_sum_rows(ctx, inj), g));
+        }
+        ggml_set_name(cur, "out");
+
+        return cur;
     }
 };
 
@@ -9098,6 +9215,40 @@ struct test_top_k : public test_case {
     }
 };
 
+// cpg: a few wide rows with ties (every row filled). mode 0: m values tied exactly at the k-th place and all of
+// them kept; mode 1: values drawn from m levels (ties everywhere, more ties than slots when m is small)
+struct test_top_k_rows_ties : public test_top_k {
+    const int mode;
+    const int m;
+
+    test_top_k_rows_ties(std::array<int64_t, 4> ne, int k, int mode, int m)
+        : test_top_k(GGML_TYPE_F32, ne, k, true), mode(mode), m(m) {}
+
+    std::string vars() override {
+        return test_top_k::vars() + ",mode=" + std::to_string(mode) + ",m=" + std::to_string(m);
+    }
+
+    void initialize_tensors(ggml_context * ctx) override {
+        std::random_device rd;
+        std::default_random_engine rng(rd());
+        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != NULL; t = ggml_get_next_tensor(ctx, t)) {
+            const int64_t n = t->ne[0];
+            std::vector<float> data(n);
+            for (int64_t r = 0; r < ggml_nrows(t); r++) {
+                for (int64_t i = 0; i < n; i++) {
+                    if (mode == 0) {
+                        data[i] = (i >= n - k && i < n - k + m) ? (float) (n - k) : (float) i;
+                    } else {
+                        data[i] = (float) (rng() % (unsigned) m);
+                    }
+                }
+                std::shuffle(data.begin(), data.end(), rng);
+                ggml_backend_tensor_set(t, data.data(), r * t->nb[1], n * sizeof(float));
+            }
+        }
+    }
+};
+
 // top_k over rows like log-probabilities: distinct negative values, fewer
 // than k +inf (none for k = 1, so the expected indices are unique) and many
 // -inf (masked tokens)
@@ -10302,7 +10453,6 @@ struct test_group_norm_mul_add : public test_case {
         ggml_tensor * a = ggml_new_tensor(ctx, type, 4, ne.data());
         ggml_tensor * w = ggml_new_tensor(ctx, type, 4, ne.data());
         ggml_tensor * b = ggml_new_tensor(ctx, type, 4, ne.data());
-        ggml_set_param(a); ggml_set_param(w); ggml_set_param(b);
         ggml_set_name(a, "a"); ggml_set_name(w, "w"); ggml_set_name(b, "b");
         ggml_tensor * n = ggml_group_norm(ctx, a, num_groups, eps);
         ggml_tensor * m = ggml_mul(ctx, n, w);
@@ -11673,7 +11823,6 @@ struct test_lightning_indexer : public test_case {
         ggml_set_name(k, "k");
 
         ggml_tensor * w = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, nh, nb, 1, ns);
-        ggml_set_param(w);
         ggml_set_name(w, "w");
 
         ggml_tensor * m = ggml_new_tensor_4d(ctx, GGML_TYPE_F16, kv, nb, 1, nm);
@@ -14170,6 +14319,49 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     // CUDA mul_mat_f_ids: 160 F16 experts of 4096 x 7168 (9.4 GB), about 36 GB peak memory. Experts 147-159 start past INT32_MAX half2 values, 32 tokens x 8 random experts.
     test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_F16, GGML_TYPE_F32, 160, 8, true, 4096, 32, 7168));
 #endif
+
+    // M1 fork: q8_0 mat-vec + SCALE + silu of the leading rows (gate down fold). The first six fuse on Metal,
+    // the others must fall back to the plain path
+    test_cases.emplace_back(new test_mm_scale_view_silu(GGML_TYPE_Q8_0, 8192, 260, 256, 1, 0.25f, 0.0f, false));
+    test_cases.emplace_back(new test_mm_scale_view_silu(GGML_TYPE_Q8_0, 2048, 260, 256, 1, 0.25f, 0.0f, false));
+    test_cases.emplace_back(new test_mm_scale_view_silu(GGML_TYPE_Q8_0, 8192, 268, 256, 1, 0.25f, 0.0f, false));
+    test_cases.emplace_back(new test_mm_scale_view_silu(GGML_TYPE_Q8_0, 8192, 260, 260, 1, 0.25f, 0.0f, false));
+    test_cases.emplace_back(new test_mm_scale_view_silu(GGML_TYPE_Q8_0, 4096, 1028, 1024, 1, 4.0f, 0.0f, false));
+    test_cases.emplace_back(new test_mm_scale_view_silu(GGML_TYPE_Q8_0, 1056, 260, 8, 1, 0.5f, 0.0f, false));
+    test_cases.emplace_back(new test_mm_scale_view_silu(GGML_TYPE_Q8_0, 8192, 260, 256, 1, 0.3f,  0.0f, false));
+    test_cases.emplace_back(new test_mm_scale_view_silu(GGML_TYPE_Q8_0, 8192, 260, 256, 1, 0.25f, 0.1f, false));
+    test_cases.emplace_back(new test_mm_scale_view_silu(GGML_TYPE_Q8_0, 8192, 260, 256, 2, 0.25f, 0.0f, false));
+    test_cases.emplace_back(new test_mm_scale_view_silu(GGML_TYPE_Q8_0, 1024, 260, 256, 1, 0.25f, 0.0f, false));
+    test_cases.emplace_back(new test_mm_scale_view_silu(GGML_TYPE_F16,  8192, 260, 256, 1, 0.25f, 0.0f, false));
+    test_cases.emplace_back(new test_mm_scale_view_silu(GGML_TYPE_Q8_0, 8192, 260, 256, 1, 0.25f, 0.0f, true));
+
+    // cpg: the gate fold at 2..8 tokens (few-row MMA kernel + SCALE + silu). 9 tokens and the non-matching forms
+    // must fall back to the plain path
+    for (int64_t nt : {2, 3, 4, 5, 8, 9}) {
+        test_cases.emplace_back(new test_mm_scale_view_silu(GGML_TYPE_Q8_0, 8192, 260, 256, nt, 0.25f, 0.0f, false));
+        test_cases.emplace_back(new test_mm_scale_view_silu(GGML_TYPE_Q8_0, 2048, 260, 256, nt, 0.25f, 0.0f, false));
+        test_cases.emplace_back(new test_mm_scale_view_silu(GGML_TYPE_Q8_0, 4096, 1028, 1024, nt, 4.0f, 0.0f, false));
+        test_cases.emplace_back(new test_mm_scale_view_silu(GGML_TYPE_Q8_0, 8192, 260, 260, nt, 0.25f, 0.0f, false));
+        test_cases.emplace_back(new test_mm_scale_view_silu(GGML_TYPE_Q8_0, 1056, 260, 8, nt, 0.5f, 0.0f, false));
+    }
+    test_cases.emplace_back(new test_mm_scale_view_silu(GGML_TYPE_Q8_0, 8192, 260, 256, 4, 0.3f,  0.0f, false));
+    test_cases.emplace_back(new test_mm_scale_view_silu(GGML_TYPE_Q8_0, 8192, 260, 256, 4, 0.25f, 0.1f, false));
+    test_cases.emplace_back(new test_mm_scale_view_silu(GGML_TYPE_F16,  8192, 260, 256, 4, 0.25f, 0.0f, false));
+    test_cases.emplace_back(new test_mm_scale_view_silu(GGML_TYPE_Q4_0, 8192, 260, 256, 4, 0.25f, 0.0f, false));
+    test_cases.emplace_back(new test_mm_scale_view_silu(GGML_TYPE_Q8_0, 8192, 260, 256, 4, 0.25f, 0.0f, true));
+
+    // cpg: two-step top-k of 1..8 wide rows (9 rows keep the single-threadgroup kernel), with and without ties
+    for (int64_t nr : {1, 2, 3, 4, 5, 8, 9}) {
+        for (int64_t n : {65600, 65601, 262400}) {
+            for (int k : {33, 512}) {
+                test_cases.emplace_back(new test_top_k(GGML_TYPE_F32, {n, nr, 1, 1}, k));
+                test_cases.emplace_back(new test_top_k(GGML_TYPE_F32, {n, nr, 1, 1}, k, true));
+                test_cases.emplace_back(new test_top_k_rows_ties({n, nr, 1, 1}, k, 0, 31));
+                test_cases.emplace_back(new test_top_k_rows_ties({n, nr, 1, 1}, k, 1, 3));
+                test_cases.emplace_back(new test_top_k_rows_ties({n, nr, 1, 1}, k, 1, (int) (n/8)));
+            }
+        }
+    }
 
 #if 0
     // > 4GB A matrix. Too slow to be enabled by default.
@@ -16889,6 +17081,18 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_perf() {
     for (int n_tps : {1, 16, 64}) {
         test_cases.emplace_back(new test_topk_qsa(516, 33024, n_tps, 1, 2051, true));
         test_cases.emplace_back(new test_topk_qsa(2064, 132096, n_tps, 1, 2051, true));
+    }
+    // cpg: 12 gates in a chain (one Qwen 4 token step has 80; 12 fit the 128-tensor test context), 1, 2, 4 and 8 tokens
+    for (int64_t nt : {1, 2, 4, 8}) {
+        test_cases.emplace_back(new test_gate_chain(nt, 12));
+    }
+
+    // cpg: the indexer selection of a draft check pass (1 + n tokens) at depth: 512 of 65536 (262k) and of 250000 (1M)
+    // (98304 to 196608: where the two steps for several rows start to pay; 32768 is the smallest width that takes them)
+    for (auto cols : {32768, 65536, 98304, 131072, 196608, 250000}) {
+        for (auto nrows : {1, 2, 3, 4, 8, 9}) {
+            test_cases.emplace_back(new test_top_k(GGML_TYPE_F32, {cols, nrows, 1, 1}, 512));
+        }
     }
     // bitonic vs radix crossover
     for (auto cols : {520, 1000, 2048, 3000, 4096}) {
