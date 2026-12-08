@@ -772,6 +772,7 @@ void llama_context::sched_reserve() {
     }
 
     sched_need_reserve = false;
+    sched_layout_reduced = false;
 
     LLAMA_LOG_INFO("%s: reserving ...\n", __func__);
 
@@ -1820,6 +1821,30 @@ bool llama_context::set_adapter_cvec(
 }
 
 llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, llm_graph_type gtype, llama_memory_context_i * mctx, ggml_status & ret) {
+    // a shortened graph (no output rows, see llm_graph_result::layout_reduced) made the allocator re-plan the
+    // compute buffer layout from that graph, and the next full graph would then be planned from itself as well.
+    // a full pass and every generation token after it would run with another layout than when no graph is ever
+    // shortened, and on the M1 Max that layout costs time (more memory overlaps between kernels, more waits).
+    // so before the next graph with outputs, reserve the scheduler from the same worst-case graph as at start-up:
+    // that graph then gets the start-up layout. once per shortened -> full transition, never per generated token
+    // (the generation graph is reused). LLAMA_LAYOUT_RESERVE_OFF=1 restores the upstream behaviour
+    if (sched_layout_reduced && n_outputs > 0 && memory) {
+        static const bool layout_reserve_off = getenv("LLAMA_LAYOUT_RESERVE_OFF") != nullptr;
+
+        sched_layout_reduced = false;
+
+        if (!layout_reserve_off) {
+            const uint32_t n_seqs    = cparams.n_seq_max;
+            const uint32_t n_tokens  = std::min(cparams.n_ctx, cparams.n_ubatch);
+            const uint32_t n_outs    = std::min(n_tokens, cparams.n_outputs_max);
+
+            const auto mctx_full = memory->init_full();
+            if (!mctx_full || !graph_reserve(n_tokens, n_seqs, n_outs, mctx_full.get())) {
+                LLAMA_LOG_WARN("%s: failed to reserve the worst-case graph again, keeping the current layout\n", __func__);
+            }
+        }
+    }
+
     if (mctx && !mctx->apply()) {
         LLAMA_LOG_ERROR("%s: failed to apply memory context\n", __func__);
         ret = GGML_STATUS_FAILED;
@@ -1863,6 +1888,11 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
         }
 
         gf_res_prev_active = res;
+    }
+
+    // a reused graph keeps the flag of the build it came from
+    if (res->layout_reduced) {
+        sched_layout_reduced = true;
     }
 
     // set the input data for the input tensors

@@ -1080,6 +1080,10 @@ public:
 
     std::map<std::pair<const ggml_tensor *, const ggml_tensor *>, ggml_tensor *> hdmd_inputs;
 
+    // set by a model that built a shortened graph (fewer nodes than the reserved worst case) for this ubatch,
+    // see llama_context::process_ubatch: the next full graph gets the memory layout planned at start-up again
+    bool layout_reduced = false;
+
     ggml_context_ptr ctx_compute;
 
     // memory buffers used to evaluate the model

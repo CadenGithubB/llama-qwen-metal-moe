@@ -414,6 +414,10 @@ private:
 
     bool sched_need_reserve = true;
 
+    // the last allocated graph was shortened by the model (llm_graph_result::layout_reduced), so the allocator
+    // re-planned the compute buffer layout from it; the next full graph is reserved from the worst case again
+    bool sched_layout_reduced = false;
+
     // whether the reserve graph has a logits tensor, set in sched_reserve()
     // true until then, because the first output_reserve() runs before any graph is reserved
     bool graph_has_logits = true;
