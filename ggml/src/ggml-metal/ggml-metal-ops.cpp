@@ -7362,8 +7362,9 @@ static bool ggml_metal_op_top_k_use_two(const ggml_tensor * op) {
     // (1..8) sets the limit; the default is 4 because the scratch of more rows can exceed what the start-up
     // plan gave the node (512 rows of 512 indices), which would force a new memory plan. Both are read once.
     // GGML_METAL_TOP_K_ROWS_MIN_COLS=N: 2 or more rows take the two steps only from N score columns (default
-    // 131072, about 512k tokens of context). On the M1 (8 GPU cores) 4 rows were slower with the two steps at
-    // 65536 columns and faster from 196608. A lone row is not affected. Read once.
+    // 65536, from about 261,888 tokens of context for one sequence). On the M1 Max (32 GPU cores) 4 rows at 65536 columns were 0.44 ms per
+    // pass faster with the two steps (Qwen 4, every round); narrower was not measured there. On the M1 (8 GPU
+    // cores) 4 rows were slower at 65536 columns and faster from 196608. A lone row is not affected. Read once.
     static const int64_t rows_max = []() -> int64_t {
         if (getenv("GGML_METAL_TOP_K_ROWS_OFF") != nullptr) {
             return 1;

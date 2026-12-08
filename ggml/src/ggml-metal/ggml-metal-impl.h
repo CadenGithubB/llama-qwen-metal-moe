@@ -1353,7 +1353,7 @@ typedef struct {
 #define GGML_METAL_TOP_K_TWO_NSCR(k)     (2*GGML_METAL_TOP_K_TWO_NW*(k) + GGML_METAL_TOP_K_TWO_NW) // uint32: candidates, then one overflow flag per chunk
 #define GGML_METAL_TOP_K_TWO_ROWS_MAX    8                                 // cpg: most rows that can take the two steps
 #define GGML_METAL_TOP_K_TWO_ROWS_DEF    4                                 // cpg: rows that take them by default
-#define GGML_METAL_TOP_K_TWO_ROWS_MIN_COLS 131072                          // cpg: 2+ rows take them only from this width
+#define GGML_METAL_TOP_K_TWO_ROWS_MIN_COLS 65536                           // cpg: 2+ rows take them only from this width
 #define GGML_METAL_TOP_K_TWO_NWORK       (1024 + 1024 + 32 + 32)           // threadgroup scratch of step 1 in uint32
 
 // widths at or above this use the threadgroup FWHT kernel, one row per threadgroup
