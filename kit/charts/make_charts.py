@@ -218,6 +218,79 @@ def chart_grouped(spec, theme):
     o.append('</svg>')
     return "\n".join(o) + "\n"
 
+
+MODELS = {
+    "title": "Every tested model: writing speed, unmodified llama.cpp b12973 → this fork",
+    "subtitle": "Tokens per second at short context, from the identity runs (identical text on every model)",
+    # family, then (label, upstream, changed): total tokens / total writing time over 31 requests (10 with the head)
+    "families": [
+        ("Qwen 4 35B-A3B (mixture of experts with sparse attention)", [
+            ("Q4_K_M (bartowski)", 45.10, 54.01),
+            ("Q4_K_M + MTP head", 49.14, 58.26),
+            ("UD-Q4_K_M (Unsloth)", 43.18, 50.70),
+            ("UD-Q4_K_M + MTP head", 44.19, 48.98),
+            ("Q5_K_M (bartowski)", 42.13, 48.56),
+            ("Q5_K_M + MTP head", 41.34, 45.26),
+            ("Q4_0 (bartowski)", 54.64, 59.33),
+            ("Q4_0 + MTP head", 56.03, 61.61),
+        ]),
+        ("Other mixture-of-experts models", [
+            ("Qwen3-30B-A3B Q4_K_M", 72.94, 76.66),
+            ("Inkling-2-Mini UD-Q4_K_M", 17.53, 17.71),
+            ("gemma-4-26B-A4B UD-Q4_K_M", 57.83, 58.41),
+            ("gpt-oss-20b MXFP4", 72.90, 73.20),
+        ]),
+        ("Dense and small models", [
+            ("Qwen3.5-0.8B Q8_0", 161.92, 175.58),
+            ("Qwen3.8-27B Q8_0", 11.96, 12.33),
+            ("Qwen3.8-27B UD-Q4_K_M", 13.45, 13.64),
+            ("gemma-3-1b Q8_0", 146.36, 147.81),
+            ("Llama-3.1-8B Q8_0", 40.08, 40.24),
+            ("Llama-3.1-8B Q4_K_M", 45.45, 45.48),
+        ]),
+    ],
+    "note": "M1 Max 64 GB. Single runs at short context: changes under about 2% are within run-to-run noise. Long context: see the charts above.",
+}
+
+
+def chart_models(spec, theme):
+    t = THEMES[theme]
+    W, rh, fh = 820, 24, 30
+    lab_w, bar_x0, bar_w = 230, 250, 300
+    rows = sum(len(r) for _, r in spec["families"])
+    H = 96 + rows * rh + len(spec["families"]) * fh + 40
+    vmax = 25.0
+    o = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" role="img" aria-labelledby="t d" font-family="{FONT}">',
+         f'<title id="t">{spec["title"]}</title>',
+         '<desc id="d">' + "; ".join(f'{m}: {u} to {f} tokens per second' for _, r in spec["families"] for m, u, f in r) + '</desc>',
+         f'<rect width="{W}" height="{H}" rx="8" fill="{t["surface"]}"/>',
+         f'<text x="20" y="34" font-size="18" font-weight="600" fill="{t["ink"]}">{spec["title"]}</text>',
+         f'<text x="20" y="56" font-size="13" fill="{t["ink2"]}">{spec["subtitle"]}</text>']
+    y = 84
+    # scale ticks
+    for v in (0, 5, 10, 15, 20, 25):
+        x = bar_x0 + v / vmax * bar_w
+        o.append(f'<text x="{x:.1f}" y="{y - 4}" font-size="10" text-anchor="middle" fill="{t["ink2"]}">+{v}%</text>')
+    y0 = y
+    for fam, rows_ in spec["families"]:
+        o.append(f'<text x="20" y="{y + 20}" font-size="13" font-weight="600" fill="{t["ink"]}">{fam}</text>')
+        y += fh
+        for m, u, f in rows_:
+            pct = 100 * (f / u - 1)
+            head = "head" in m
+            o.append(f'<text x="{20 + (14 if head else 0)}" y="{y + 16}" font-size="12" fill="{t["ink2"] if head else t["ink"]}">{m}</text>')
+            w = max(2, min(pct, vmax) / vmax * bar_w)
+            o.append(f'<rect x="{bar_x0}" y="{y + 5}" width="{w:.1f}" height="{rh - 10}" rx="3" fill="{t["fork"]}" opacity="{0.6 if head else 1}"/>')
+            o.append(f'<text x="{bar_x0 + w + 8:.1f}" y="{y + 16}" font-size="12" font-weight="600" fill="{t["ink"]}">+{pct:.1f}%</text>')
+            o.append(f'<text x="{W - 20}" y="{y + 16}" font-size="11" text-anchor="end" fill="{t["ink2"]}">{u:.1f} → {f:.1f} t/s</text>')
+            y += rh
+    for v in (0, 5, 10, 15, 20, 25):
+        x = bar_x0 + v / vmax * bar_w
+        o.insert(6, f'<line x1="{x:.1f}" x2="{x:.1f}" y1="{y0}" y2="{y}" stroke="{t["grid"] if v else t["axis"]}" stroke-width="1"/>')
+    o.append(f'<text x="20" y="{H - 16}" font-size="11" fill="{t["ink2"]}">{spec["note"]}</text>')
+    o.append('</svg>')
+    return "\n".join(o) + "\n"
+
 def main():
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     out = os.path.join(root, "docs", "img")
@@ -228,6 +301,11 @@ def main():
             with open(p, "w") as fh:
                 fh.write(draw(spec, theme))
             print(p)
+    for theme in THEMES:
+        p = os.path.join(out, f"models-{theme}.svg")
+        with open(p, "w") as fh:
+            fh.write(chart_models(MODELS, theme))
+        print(p)
     for theme in THEMES:
         p = os.path.join(out, f"summary-{theme}.svg")
         with open(p, "w") as fh:

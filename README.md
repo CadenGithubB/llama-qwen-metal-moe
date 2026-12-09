@@ -42,13 +42,18 @@ until a re-run settles it. Sources and every other number: [docs/RESULTS.md](doc
 
 ## What gets faster
 
-| Model | Change in generation speed |
-|---|---|
-| Qwen 4 35B-A3B Q4_K_M | **+16% to +19%** at 4K, **+45% to +58%** at 262K, **+83% to +140%** at 768K, **+162%** at 1M |
-| qwopus3.6-coder 35B-A3B (Qwen 3.6 MoE) | **+14%** at 4K, **+8%** at 64K |
-| Qwen3-30B-A3B | +5% |
-| Qwen3.8-27B, gemma-4-26B-A4B, gpt-oss-20b, Inkling-2-Mini | +1% to +3% |
-| Llama-3.1-8B, gemma-3-1b (dense) | unchanged |
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/img/models-dark.svg">
+    <img alt="Writing speed per tested model, b12973 to this fork, short context: Qwen 4 Q4_K_M +19.8% (with head +18.6%), Unsloth UD-Q4_K_M +17.4% (head +10.8%), Q5_K_M +15.3% (head +9.5%), Q4_0 +8.6% (head +10.0%); Qwen3-30B-A3B +5.1%; Inkling-2-Mini +1.0%; gemma-4-26B-A4B +1.0%; gpt-oss-20b +0.4%; Qwen3.5-0.8B +8.4%; Qwen3.8-27B Q8_0 +3.1%, UD-Q4_K_M +1.4%; gemma-3-1b +1.0%; Llama-3.1-8B Q8_0 +0.4%, Q4_K_M +0.1%" src="docs/img/models-light.svg" width="820">
+  </picture>
+</p>
+
+<sub>Short-context writing speed from the b12973 identity runs: total tokens over total writing time across 31
+requests per model (10 with the MTP head), with identical text on every model. These requests mix lengths and
+topics, so the Qwen 4 Q4_K_M figure here (+19.8%) differs a little from the 4K figure in the charts above
+(+16.1%, three fixed requests after a 4K document). Through Ollama (v0.40.21 built against these changes),
+qwopus3.6-coder 35B-A3B wrote 13-15% faster with identical text.</sub>
 
 Most of the work targets shapes that only the Qwen 4 family has. The biggest wins come from its long-context
 sparse attention. A few changes (command-buffer size, expert kernels, the sampler) help any model a little.

@@ -29,6 +29,33 @@ Reading 6,144 more tokens at that depth (tokens/s, one run each):
 
 Whole-document reading by the changed build: 605.7 (4K), 539.2 (262K), 463.8 (768K), 433.1 (1M) tokens/s.
 
+**Per-model writing speed on b12973** (`studio/model_speeds.py` over the all-models identity runs: total tokens /
+total writing time across the gen, answers, seed and chat requests; short context; single runs):
+
+| model | mode | b12973 | changed | change |
+|---|---|---|---|---|
+| Qwen4-35B-A3B Q4_K_M (bartowski) | plain | 45.10 | 54.01 | +19.8% |
+| Qwen4-35B-A3B Q4_K_M | MTP head | 49.14 | 58.26 | +18.6% |
+| Qwen4-35B-A3B UD-Q4_K_M (Unsloth) | plain | 43.18 | 50.70 | +17.4% |
+| Qwen4-35B-A3B UD-Q4_K_M | MTP head | 44.19 | 48.98 | +10.8% |
+| Qwen4-35B-A3B Q5_K_M | plain | 42.13 | 48.56 | +15.3% |
+| Qwen4-35B-A3B Q5_K_M | MTP head | 41.34 | 45.26 | +9.5% |
+| Qwen4-35B-A3B Q4_0 | plain | 54.64 | 59.33 | +8.6% |
+| Qwen4-35B-A3B Q4_0 | MTP head | 56.03 | 61.61 | +10.0% |
+| Qwen3-30B-A3B Q4_K_M | plain | 72.94 | 76.66 | +5.1% |
+| Qwen3.5-0.8B Q8_0 | plain | 161.92 | 175.58 | +8.4% |
+| Qwen3.8-27B Q8_0 | plain | 11.96 | 12.33 | +3.1% |
+| Qwen3.8-27B UD-Q4_K_M | plain | 13.45 | 13.64 | +1.4% |
+| Inkling-2-Mini UD-Q4_K_M | plain | 17.53 | 17.71 | +1.1% |
+| gemma-4-26B-A4B UD-Q4_K_M | plain | 57.83 | 58.41 | +1.0% |
+| gemma-3-1b Q8_0 | plain | 146.36 | 147.81 | +1.0% |
+| gpt-oss-20b MXFP4 | plain | 72.90 | 73.20 | +0.4% |
+| Llama-3.1-8B Q8_0 | plain | 40.08 | 40.24 | +0.4% |
+| Llama-3.1-8B Q4_K_M | plain | 45.45 | 45.48 | +0.1% |
+
+Changes under about 2% are within run-to-run noise. Qwen3.5-0.8B shares the recurrent-layer design of Qwen 4,
+so some of the changes apply to it as well.
+
 **Identity on b12973** (`studio/b12973_numbers.sh`, long validation and all-models stages):
 - **Long Qwen 4 validation:** 2,000-token generations, answers, a 262K needle test, seeded sampling and an 8-turn
   chat were all identical. Its KLD check was covered by the all-models run below (Qwen4 Q4_K_M).

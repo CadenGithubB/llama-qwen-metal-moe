@@ -33,15 +33,22 @@ At 4K, reading is unchanged: 622 vs 619 in an interleaved run on a newer llama.c
 Ollama v0.40.21 was built from source against these changes and tested on qwopus3.6-coder 35B-A3B (a Qwen 3.6
 MoE). Replies were **+13% to +15%** faster, with identical text in 8 of 8 requests.
 
-## Other models (identity check, generation speed at short context, single runs)
+## Every tested model (short context, single runs, from the identity runs on b12973)
 
-| Model | Change |
+| Model | Change in writing speed |
 |---|---|
-| Qwen3-30B-A3B | about +5% |
-| gemma-4-26B-A4B, gpt-oss-20b, Inkling-2-Mini, Qwen3.8-27B | +1% to +3% |
-| Llama-3.1-8B, gemma-3-1b (dense) | unchanged |
+| Qwen4-35B-A3B Q4_K_M | +19.8% (with the MTP head +18.6%) |
+| Qwen4-35B-A3B UD-Q4_K_M (Unsloth) | +17.4% (with the head +10.8%) |
+| Qwen4-35B-A3B Q5_K_M | +15.3% (with the head +9.5%) |
+| Qwen4-35B-A3B Q4_0 | +8.6% (with the head +10.0%) |
+| Qwen3.5-0.8B | +8.4% |
+| Qwen3-30B-A3B | +5.1% |
+| Qwen3.8-27B Q8_0 / UD-Q4_K_M | +3.1% / +1.4% |
+| Inkling-2-Mini, gemma-4-26B-A4B, gemma-3-1b | about +1% |
+| gpt-oss-20b, Llama-3.1-8B | under +0.5% (unchanged) |
 
-All produced text identical to stock.
+All 14 model files produced text identical to stock (488 comparisons, KLD included). Changes under about 2% are
+within run-to-run noise.
 
 ## Memory on a 64 GB Mac
 
