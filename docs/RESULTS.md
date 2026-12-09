@@ -83,7 +83,9 @@ so some of the changes apply to it as well.
 - **All models, 14 files, 488 comparisons, 0 differences** (KLD statistics block equal to upstream's own control
   on every file), `RECORD.md` "b12973 identity, all models":
   - Qwen4-35B-A3B Q4_0, Q4_K_M, Q5_K_M and Unsloth UD-Q4_K_M: 42 comparisons each, plain and with the MTP head.
-    Q6_K was not run: the 53.3 GB file does not fit the GPU with the head.
+    Q6_K (53.3 GB file) was not run: it was skipped on the assumption that it would not fit on the GPU. That assumption is
+    being re-checked, because part of each Qwen 4 file is a lookup table that stays in ordinary memory (see the memory
+    section of the kit's RESULTS-REFERENCE.md).
   - Qwen3.8-27B Q8_0 and UD-Q4_K_M: 32 each.
   - gemma-3-1b Q8_0, gemma-4-26B-A4B UD-Q4_K_M, gpt-oss-20b MXFP4, Inkling-2-Mini UD-Q4_K_M, Llama-3.1-8B Q4_K_M
     and Q8_0, Qwen3-30B-A3B Q4_K_M, Qwen3.5-0.8B Q8_0: 32 each.

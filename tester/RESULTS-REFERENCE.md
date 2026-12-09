@@ -83,13 +83,19 @@ within run-to-run noise.
 ## Memory on a 64 GB Mac
 
 - **GPU limit:** by default macOS lets the GPU use about 53 GB.
-- **Model files:**
+- **Model files (on disk):**
   - Q4_0: 32.2 GB
   - UD-Q4_K_M: 35.2 GB
   - Q4_K_M: 37.3 GB
   - Q5_K_M: 43.1 GB
-  - Q6_K: 53.3 GB (too big for the default limit)
+  - Q6_K: 53.3 GB
   - head: 2.0 GB
+- **The GPU needs less than the file size.** A Qwen 4 file contains a per-layer embedding lookup table that stays in
+  ordinary memory and is read one row at a time, so it does not count against the GPU limit. In the Q4_K_M file
+  it is 14.1 GB (Q5_0, `per_layer_token_embd.weight`), and llama.cpp's own memory planner projected 21.7 GiB (23.3 GB)
+  of GPU memory for Q4_K_M at 4K context: the file minus the table. Unsloth UD-Q4_K_M projected 22.2 GiB. The table
+  size has not been checked in the other files yet, so their GPU needs (roughly file size minus table) are not
+  measured. The Q6_K file in particular was assumed not to fit and has not been tried.
 - **Conversation memory, on top of the model:** the same for every quant. About 7 GB at 262K, 14 GB at 512K, 20 GB
   at 768K and 26 GB at 1M. The head adds about 10% of that.
 - **Tested combinations:**
