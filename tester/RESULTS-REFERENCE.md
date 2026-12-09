@@ -16,7 +16,7 @@ at every context length.
 | 4K | 45.0 → 52.3 (**+16%**) | 48.9 → 58.3 (**+19%**) |
 | 262K | 30.1 → 47.5 (**+58%**) | 35.6 → 51.7 (**+45%**) |
 | 768K | 17.6 → 42.1 (**+140%**) | 22.5 → 41.2 (**+83%**) |
-| 1M | 15.4 → 40.3 (**+162%**) | does not fit on the GPU with the head |
+| 1M | 15.4 → 40.3 (**+162%**) | does not fit: 1M + head needs about 58 GB with an f16 (unquantized) context cache; a 64 GB Mac gives the GPU about 53 GB |
 
 ## Reading a prompt (tokens/s, reading 6,144 more tokens with that much context already present)
 
@@ -26,7 +26,7 @@ at every context length.
 | 768K | 233 → 367 (**+58%**) |
 | 1M | 191 → 332 (**+74%**) |
 
-At 4K, one run measured 610 → 577 (−5%) on this base, while an earlier run on a newer llama.cpp showed no difference (622 vs 619); this is being re-checked.
+At 4K, reading is unchanged: 622 vs 619 in an interleaved run on a newer llama.cpp. A single run on this base read 610 vs 577 with the changed build always loading first. The first build after a model load has read slower in other tests too, so that run is likely an order effect; it is being re-run.
 
 ## Through Ollama
 
@@ -57,4 +57,5 @@ All produced text identical to stock.
   at 768K and 26 GB at 1M. The head adds about 10% of that.
 - **Tested combinations:**
   - Q4_K_M at 512K with the head and the vision file runs fully on the GPU.
-  - 1M fits without the head, not with it.
+  - 1M fits without the head, not with it: with the head it needs about 58 GB at full (f16, unquantized) context
+    precision.

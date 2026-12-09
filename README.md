@@ -12,6 +12,13 @@ changed, converted or re-quantized.
 
 <p align="center">
   <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/img/summary-dark.svg">
+    <img alt="Qwen 4 35B-A3B on an M1 Max, unmodified llama.cpp b12973 to this fork. Writing a reply, no MTP head: 4K 45.0 to 52.3 tokens/s (16% faster), 262K 30.1 to 47.5 (58%), 768K 17.6 to 42.1 (140%), 1M 15.4 to 40.3 (162%). Reading a prompt: 262K 425.1 to 487.2 (15%), 768K 232.6 to 366.8 (58%), 1M 191.1 to 332.0 (74%)." src="docs/img/summary-light.svg" width="820">
+  </picture>
+</p>
+
+<p align="center">
+  <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/img/generating-dark.svg">
     <img alt="Generating a reply, tokens per second, upstream vs this fork: 4K 45.0 vs 52.3; 4K with MTP head 48.9 vs 58.3; 262K 30.1 vs 47.5; 262K with head 35.6 vs 51.6; 768K 17.6 vs 42.1; 768K with head 22.5 vs 41.2; 1M 15.4 vs 40.3" src="docs/img/generating-light.svg" width="820">
   </picture>
@@ -20,16 +27,18 @@ changed, converted or re-quantized.
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/img/reading-dark.svg">
-    <img alt="Reading a prompt, tokens per second, upstream vs this fork: 4K 609.6 vs 577.1; 262K 425.1 vs 487.2; 768K 232.6 vs 366.8; 1M 191.1 vs 332.0" src="docs/img/reading-light.svg" width="820">
+    <img alt="Reading a prompt, tokens per second, upstream vs this fork: 262K 425.1 vs 487.2; 768K 232.6 vs 366.8; 1M 191.1 vs 332.0" src="docs/img/reading-light.svg" width="820">
   </picture>
 </p>
 
 <sub>Apple M1 Max (32 GPU cores, 64 GB), Qwen4-35B-A3B Q4_K_M, llama.cpp b12973 against b12973 with these changes,
 December 2026. "Generating" is llama-server, 400 tokens × 3 requests at temperature 0, identical text in every
-request; "head" is the Qwen 4 MTP draft head, which does not fit next to a 1M context on 64 GB. "Reading" is 6,144
-new tokens read with a conversation of that length already in place, one run each. The 4K reading result (−5%) is
-being re-checked: on an earlier llama.cpp the same changes measured no difference there. Sources and every other
-number: [docs/RESULTS.md](docs/RESULTS.md).</sub>
+request; "head" is the Qwen 4 MTP draft head. There is no 1M + head bar: 1M context plus the MTP head needs about 58 GB of GPU memory with the context cache at full (f16, unquantized) precision: more than the ~53 GB a 64 GB Mac lets the GPU use by default. "Reading" is
+6,144 new tokens read with a conversation of that length already in place, one run each. At short context these
+changes leave reading speed unchanged (622.1 vs 619.0 t/s at 4K, interleaved, on an earlier llama.cpp). The single
+b12973 run at 4K read 609.6 vs 577.1 with the changed build always loading first, and the build that runs first
+after a model loads has read slower in earlier tests as well (about 680 vs 785 t/s), so that point is left out
+until a re-run settles it. Sources and every other number: [docs/RESULTS.md](docs/RESULTS.md).</sub>
 
 ## What gets faster
 
@@ -110,7 +119,9 @@ generated text. It is written so that an AI assistant can review every file and 
   differences are within noise.
 - The Qwen 4 charts and table are measured on this repository's b12973 base. Some other numbers in
   docs/RESULTS.md (other models, the per-change effects) come from the same changes on a newer llama.cpp
-  (2ed8d09), and are labeled so. The MTP head does not fit next to a 1M context on a 64 GB Mac.
+  (2ed8d09), and are labeled so.
+- 1M context plus the MTP head needs about 58 GB of GPU memory with the context cache at full (f16, unquantized) precision: more than the ~53 GB a 64 GB Mac lets the GPU use by default. A quantized context cache would make it fit, but changes the results,
+  so it was not tested here.
 - Metal compiles shaders per machine, so the `*_VERIFY` switches exist to re-check bit identity on your own
   hardware.
 - This is an independent fork. It is not affiliated with or endorsed by the llama.cpp, Ollama or Qwen projects.

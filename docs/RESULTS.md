@@ -16,13 +16,13 @@ identical between the builds in every request.
 | 4K | 45.01 → 52.26 (+16.1%) | 48.91 → 58.29 (+19.2%) |
 | 262K | 30.05 → 47.46 (+57.9%) | 35.63 → 51.65 (+45.0%) |
 | 768K | 17.59 → 42.14 (+139.6%) | 22.51 → 41.21 (+83.0%) |
-| 1M | 15.41 → 40.30 (+161.5%) | does not fit on the GPU (58,012 MiB needed, 53,083 free) |
+| 1M | 15.41 → 40.30 (+161.5%) | does not fit: 58,012 MiB needed with an f16 (unquantized) context cache, 53,083 MiB free on 64 GB |
 
 Reading 6,144 more tokens at that depth (tokens/s, one run each):
 
 | context | upstream → changed |
 |---|---|
-| 4K | 609.6 → 577.1 (−5.3%; single run, being re-checked; on 2ed8d09 it was 622.1 → 619.0) |
+| 4K | 609.6 → 577.1 (single run, not used in the charts: the changed build always loaded first, and the first build after a model load read slower in earlier tests too, about 680 vs 785; interleaved on 2ed8d09 it was 622.1 → 619.0; re-run pending) |
 | 262K | 425.1 → 487.2 (+14.6%) |
 | 768K | 232.6 → 366.8 (+57.7%) |
 | 1M | 191.1 → 332.0 (+73.7%) |

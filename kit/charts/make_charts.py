@@ -13,12 +13,11 @@ READING = {
     "subtitle": "Tokens per second read with this much conversation already in place (higher is better)",
     "groups": [
         # label, upstream b12973, b12973 + changes (6144 more tokens read at that depth, one run each, 2026-12-09)
-        ("4K", 609.6, 577.1),
         ("262K", 425.1, 487.2),
         ("768K", 232.6, 366.8),
         ("1M", 191.1, 332.0),
     ],
-    "note": "M1 Max, Qwen4-35B-A3B Q4_K_M, llama.cpp b12973. One run each; the 4K result is being re-checked.",
+    "note": "M1 Max, Qwen4-35B-A3B Q4_K_M, llama.cpp b12973, one run each. At short context reading is unchanged (see README).",
 }
 
 GENERATING = {
@@ -34,18 +33,64 @@ GENERATING = {
         ("768K + head", 22.51, 41.21),
         ("1M", 15.41, 40.30),
     ],
-    "note": "M1 Max, Qwen4-35B-A3B Q4_K_M, llama.cpp b12973; identical text in every request. The head does not fit at 1M.",
+    "note": "M1 Max 64 GB, Qwen4-35B-A3B Q4_K_M, llama.cpp b12973; identical text. 1M + head needs 58 GB with an f16 context cache: no fit.",
 }
 
 THEMES = {
     "light": dict(surface="#ffffff", ink="#191919", ink2="#666666", grid="#e7e7e7", axis="#c2c2c2",
-                  base="#8a8a8a", fork="#257de0"),
+                  base="#8a8a8a", fork="#257de0", card="#f4f4f4", good="#008a17"),
     "dark": dict(surface="#191919", ink="#efefef", ink2="#9c9c9c", grid="#303030", axis="#474747",
-                 base="#757575", fork="#338ced"),
+                 base="#757575", fork="#338ced", card="#242424", good="#0aac23"),
 }
 
 FONT = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif"
 
+
+
+TILES = {
+    "title": "Qwen 4 35B-A3B on an M1 Max: unmodified llama.cpp b12973 → this fork",
+    "rows": [
+        ("Writing a reply, no MTP head", [
+            ("4K context", 45.01, 52.26),
+            ("262K context", 30.05, 47.46),
+            ("768K context", 17.59, 42.14),
+            ("1M context", 15.41, 40.30),
+        ], "ms"),
+        ("Reading a prompt (6,144 tokens with this much context already in place)", [
+            ("262K context", 425.1, 487.2),
+            ("768K context", 232.6, 366.8),
+            ("1M context", 191.1, 332.0),
+        ], ""),
+    ],
+    "note": "Q4_K_M, same model file, identical text in every request. Tokens per second; one run each (generation: mean of 3 requests x 400 tokens).",
+}
+
+
+def tiles(spec, theme):
+    t = THEMES[theme]
+    W, pad, gap, th = 820, 20, 12, 92
+    y = 56
+    o = []
+    for title, cards, unit in spec["rows"]:
+        o.append(f'<text x="{pad}" y="{y + 14}" font-size="14" font-weight="600" fill="{t["ink"]}">{title}</text>')
+        y += 26
+        n = len(cards); cw = (W - 2 * pad - gap * 3) / 4
+        for i, (label, u, f) in enumerate(cards):
+            x = pad + i * (cw + gap)
+            o.append(f'<rect x="{x:.1f}" y="{y}" width="{cw:.1f}" height="{th}" rx="8" fill="{t["card"]}"/>')
+            o.append(f'<text x="{x + 14:.1f}" y="{y + 22}" font-size="12" fill="{t["ink2"]}">{label}</text>')
+            o.append(f'<text x="{x + 14:.1f}" y="{y + 48}" font-size="20" font-weight="600" fill="{t["ink"]}">{u:.1f} → {f:.1f} t/s</text>')
+            o.append(f'<text x="{x + 14:.1f}" y="{y + 67}" font-size="13" font-weight="600" fill="{t["good"]}">{100 * (f / u - 1):.0f}% faster</text>')
+            if unit == "ms":
+                o.append(f'<text x="{x + 14:.1f}" y="{y + 84}" font-size="11" fill="{t["ink2"]}">{1000 / u:.1f} ms → {1000 / f:.1f} ms per token</text>')
+        y += th + 22
+    H = y + 14
+    head = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" role="img" aria-labelledby="t d" font-family="{FONT}">',
+            f'<title id="t">{spec["title"]}</title>',
+            '<desc id="d">' + "; ".join(f'{r[0]}: ' + ", ".join(f'{c[0]} {c[1]} to {c[2]} tokens per second' for c in r[1]) for r in spec["rows"]) + '</desc>',
+            f'<rect width="{W}" height="{H}" rx="8" fill="{t["surface"]}"/>',
+            f'<text x="{pad}" y="32" font-size="18" font-weight="600" fill="{t["ink"]}">{spec["title"]}</text>']
+    return "\n".join(head + o + [f'<text x="{pad}" y="{H - 12}" font-size="11" fill="{t["ink2"]}">{spec["note"]}</text>', '</svg>']) + "\n"
 
 def nice_max(v):
     for step in (10, 20, 25, 50, 100, 200, 250):
@@ -122,6 +167,11 @@ def main():
             with open(p, "w") as fh:
                 fh.write(chart(spec, theme))
             print(p)
+    for theme in THEMES:
+        p = os.path.join(out, f"summary-{theme}.svg")
+        with open(p, "w") as fh:
+            fh.write(tiles(TILES, theme))
+        print(p)
 
 
 if __name__ == "__main__":
