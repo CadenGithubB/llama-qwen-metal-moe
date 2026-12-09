@@ -1,44 +1,50 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 400" width="820" height="400" role="img" aria-labelledby="t d" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 430" width="820" height="430" role="img" aria-labelledby="t d" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
 <title id="t">Reading a prompt: upstream llama.cpp vs llama-qwen-metal-moe</title>
-<desc id="d">262K: upstream 425.1, this fork 487.2 tokens per second; 768K: upstream 232.6, this fork 366.8 tokens per second; 1M: upstream 191.1, this fork 332.0 tokens per second</desc>
-<rect width="820" height="400" rx="8" fill="#ffffff"/>
+<desc id="d">262K context : upstream 425.1, this fork 487.2 tokens per second; 768K context : upstream 232.6, this fork 366.8 tokens per second; 1M context : upstream 191.1, this fork 332.0 tokens per second</desc>
+<rect width="820" height="430" rx="8" fill="#ffffff"/>
 <text x="20" y="34" font-size="20" font-weight="600" fill="#191919">Reading a prompt</text>
 <text x="20" y="58" font-size="13" fill="#666666">Tokens per second read with this much conversation already in place (higher is better)</text>
 <rect x="20" y="70" width="12" height="12" rx="2" fill="#8a8a8a"/>
 <text x="38" y="80" font-size="13" fill="#666666">upstream llama.cpp</text>
 <rect x="191.6" y="70" width="12" height="12" rx="2" fill="#257de0"/>
 <text x="209.6" y="80" font-size="13" fill="#666666">llama-qwen-metal-moe</text>
-<line x1="56" x2="800" y1="336.0" y2="336.0" stroke="#c2c2c2" stroke-width="1"/>
-<text x="48" y="340.0" font-size="11" text-anchor="end" fill="#666666">0</text>
-<line x1="56" x2="800" y1="297.3" y2="297.3" stroke="#e7e7e7" stroke-width="1"/>
-<text x="48" y="301.3" font-size="11" text-anchor="end" fill="#666666">100</text>
-<line x1="56" x2="800" y1="258.7" y2="258.7" stroke="#e7e7e7" stroke-width="1"/>
-<text x="48" y="262.7" font-size="11" text-anchor="end" fill="#666666">200</text>
-<line x1="56" x2="800" y1="220.0" y2="220.0" stroke="#e7e7e7" stroke-width="1"/>
-<text x="48" y="224.0" font-size="11" text-anchor="end" fill="#666666">300</text>
-<line x1="56" x2="800" y1="181.3" y2="181.3" stroke="#e7e7e7" stroke-width="1"/>
-<text x="48" y="185.3" font-size="11" text-anchor="end" fill="#666666">400</text>
-<line x1="56" x2="800" y1="142.7" y2="142.7" stroke="#e7e7e7" stroke-width="1"/>
-<text x="48" y="146.7" font-size="11" text-anchor="end" fill="#666666">500</text>
+<rect x="56.0" y="98" width="238.7" height="302" rx="6" fill="#f4f4f4"/>
+<rect x="308.7" y="98" width="238.7" height="302" rx="6" fill="#f4f4f4"/>
+<rect x="561.3" y="98" width="238.7" height="302" rx="6" fill="#f4f4f4"/>
+<line x1="56" x2="800" y1="338.0" y2="338.0" stroke="#c2c2c2" stroke-width="1"/>
+<text x="48" y="342.0" font-size="11" text-anchor="end" fill="#666666">0</text>
+<line x1="56" x2="800" y1="299.0" y2="299.0" stroke="#e7e7e7" stroke-width="1"/>
+<text x="48" y="303.0" font-size="11" text-anchor="end" fill="#666666">100</text>
+<line x1="56" x2="800" y1="260.0" y2="260.0" stroke="#e7e7e7" stroke-width="1"/>
+<text x="48" y="264.0" font-size="11" text-anchor="end" fill="#666666">200</text>
+<line x1="56" x2="800" y1="221.0" y2="221.0" stroke="#e7e7e7" stroke-width="1"/>
+<text x="48" y="225.0" font-size="11" text-anchor="end" fill="#666666">300</text>
+<line x1="56" x2="800" y1="182.0" y2="182.0" stroke="#e7e7e7" stroke-width="1"/>
+<text x="48" y="186.0" font-size="11" text-anchor="end" fill="#666666">400</text>
+<line x1="56" x2="800" y1="143.0" y2="143.0" stroke="#e7e7e7" stroke-width="1"/>
+<text x="48" y="147.0" font-size="11" text-anchor="end" fill="#666666">500</text>
 <line x1="56" x2="800" y1="104.0" y2="104.0" stroke="#e7e7e7" stroke-width="1"/>
 <text x="48" y="108.0" font-size="11" text-anchor="end" fill="#666666">600</text>
-<path d="M123.0,336.0 V175.6 Q123.0,171.6 127.0,171.6 H175.0 Q179.0,171.6 179.0,175.6 V336.0 Z" fill="#8a8a8a"/>
-<text x="151.0" y="165.6" font-size="11" text-anchor="middle" fill="#666666">425.1</text>
-<path d="M181.0,336.0 V151.6 Q181.0,147.6 185.0,147.6 H233.0 Q237.0,147.6 237.0,151.6 V336.0 Z" fill="#257de0"/>
-<text x="209.0" y="141.6" font-size="11" text-anchor="middle" fill="#666666">487.2</text>
-<text x="209.0" y="125.6" font-size="13" font-weight="600" text-anchor="middle" fill="#191919">+15%</text>
-<text x="180.0" y="356" font-size="12" text-anchor="middle" fill="#191919">262K</text>
-<path d="M371.0,336.0 V250.1 Q371.0,246.1 375.0,246.1 H423.0 Q427.0,246.1 427.0,250.1 V336.0 Z" fill="#8a8a8a"/>
-<text x="399.0" y="240.1" font-size="11" text-anchor="middle" fill="#666666">232.6</text>
-<path d="M429.0,336.0 V198.2 Q429.0,194.2 433.0,194.2 H481.0 Q485.0,194.2 485.0,198.2 V336.0 Z" fill="#257de0"/>
-<text x="457.0" y="188.2" font-size="11" text-anchor="middle" fill="#666666">366.8</text>
-<text x="457.0" y="172.2" font-size="13" font-weight="600" text-anchor="middle" fill="#191919">+58%</text>
-<text x="428.0" y="356" font-size="12" text-anchor="middle" fill="#191919">768K</text>
-<path d="M619.0,336.0 V266.1 Q619.0,262.1 623.0,262.1 H671.0 Q675.0,262.1 675.0,266.1 V336.0 Z" fill="#8a8a8a"/>
-<text x="647.0" y="256.1" font-size="11" text-anchor="middle" fill="#666666">191.1</text>
-<path d="M677.0,336.0 V211.6 Q677.0,207.6 681.0,207.6 H729.0 Q733.0,207.6 733.0,211.6 V336.0 Z" fill="#257de0"/>
-<text x="705.0" y="201.6" font-size="11" text-anchor="middle" fill="#666666">332.0</text>
-<text x="705.0" y="185.6" font-size="13" font-weight="600" text-anchor="middle" fill="#191919">+74%</text>
-<text x="676.0" y="356" font-size="12" text-anchor="middle" fill="#191919">1M</text>
-<text x="20" y="384" font-size="11" fill="#666666">M1 Max, Qwen4-35B-A3B Q4_K_M, llama.cpp b12973, one run each. At short context reading is unchanged (see README).</text>
+<path d="M70.0,338.0 V176.2 Q70.0,172.2 74.0,172.2 H170.3 Q174.3,172.2 174.3,176.2 V338.0 Z" fill="#8a8a8a"/>
+<text x="122.2" y="166.2" font-size="11" text-anchor="middle" fill="#666666">425.1</text>
+<path d="M176.3,338.0 V152.0 Q176.3,148.0 180.3,148.0 H276.7 Q280.7,148.0 280.7,152.0 V338.0 Z" fill="#257de0"/>
+<text x="228.5" y="142.0" font-size="11" text-anchor="middle" fill="#666666">487.2</text>
+<text x="228.5" y="126.0" font-size="13" font-weight="600" text-anchor="middle" fill="#191919">+15%</text>
+<text x="175.3" y="356" font-size="11" text-anchor="middle" fill="#666666"></text>
+<text x="175.3" y="382" font-size="13" font-weight="600" text-anchor="middle" fill="#191919">262K context</text>
+<path d="M322.7,338.0 V251.3 Q322.7,247.3 326.7,247.3 H423.0 Q427.0,247.3 427.0,251.3 V338.0 Z" fill="#8a8a8a"/>
+<text x="374.8" y="241.3" font-size="11" text-anchor="middle" fill="#666666">232.6</text>
+<path d="M429.0,338.0 V198.9 Q429.0,194.9 433.0,194.9 H529.3 Q533.3,194.9 533.3,198.9 V338.0 Z" fill="#257de0"/>
+<text x="481.2" y="188.9" font-size="11" text-anchor="middle" fill="#666666">366.8</text>
+<text x="481.2" y="172.9" font-size="13" font-weight="600" text-anchor="middle" fill="#191919">+58%</text>
+<text x="428.0" y="356" font-size="11" text-anchor="middle" fill="#666666"></text>
+<text x="428.0" y="382" font-size="13" font-weight="600" text-anchor="middle" fill="#191919">768K context</text>
+<path d="M575.3,338.0 V267.5 Q575.3,263.5 579.3,263.5 H675.7 Q679.7,263.5 679.7,267.5 V338.0 Z" fill="#8a8a8a"/>
+<text x="627.5" y="257.5" font-size="11" text-anchor="middle" fill="#666666">191.1</text>
+<path d="M681.7,338.0 V212.5 Q681.7,208.5 685.7,208.5 H782.0 Q786.0,208.5 786.0,212.5 V338.0 Z" fill="#257de0"/>
+<text x="733.8" y="202.5" font-size="11" text-anchor="middle" fill="#666666">332.0</text>
+<text x="733.8" y="186.5" font-size="13" font-weight="600" text-anchor="middle" fill="#191919">+74%</text>
+<text x="680.7" y="356" font-size="11" text-anchor="middle" fill="#666666"></text>
+<text x="680.7" y="382" font-size="13" font-weight="600" text-anchor="middle" fill="#191919">1M context</text>
+<text x="20" y="416" font-size="11" fill="#666666">M1 Max, Qwen4-35B-A3B Q4_K_M, llama.cpp b12973, one run each. At short context reading is unchanged (see README).</text>
 </svg>

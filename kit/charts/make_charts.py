@@ -17,21 +17,23 @@ READING = {
         ("768K", 232.6, 366.8),
         ("1M", 191.1, 332.0),
     ],
+    "contexts": [
+        ("262K context", [("", 425.1, 487.2)]),
+        ("768K context", [("", 232.6, 366.8)]),
+        ("1M context", [("", 191.1, 332.0)]),
+    ],
     "note": "M1 Max, Qwen4-35B-A3B Q4_K_M, llama.cpp b12973, one run each. At short context reading is unchanged (see README).",
 }
 
 GENERATING = {
     "title": "Generating a reply",
     "subtitle": "Tokens per second written by llama-server (higher is better)",
-    "groups": [
-        # label, upstream b12973, b12973 + changes (mean of 3 requests x 400 tokens, temperature 0, 2026-12-09)
-        ("4K", 45.01, 52.26),
-        ("4K + head", 48.91, 58.29),
-        ("262K", 30.05, 47.46),
-        ("262K + head", 35.63, 51.65),
-        ("768K", 17.59, 42.14),
-        ("768K + head", 22.51, 41.21),
-        ("1M", 15.41, 40.30),
+    # context, then (run, upstream b12973, b12973 + changes): mean of 3 requests x 400 tokens, temperature 0, 2026-12-09
+    "contexts": [
+        ("4K context", [("plain", 45.01, 52.26), ("+ MTP head", 48.91, 58.29)]),
+        ("262K context", [("plain", 30.05, 47.46), ("+ MTP head", 35.63, 51.65)]),
+        ("768K context", [("plain", 17.59, 42.14), ("+ MTP head", 22.51, 41.21)]),
+        ("1M context", [("plain", 15.41, 40.30)]),
     ],
     "note": "M1 Max 64 GB, Qwen4-35B-A3B Q4_K_M, llama.cpp b12973; identical text. 1M + head needs 58 GB with an f16 context cache: no fit.",
 }
@@ -55,6 +57,11 @@ TILES = {
             ("262K context", 30.05, 47.46),
             ("768K context", 17.59, 42.14),
             ("1M context", 15.41, 40.30),
+        ], "ms"),
+        ("Writing a reply, with the MTP head (1M + head does not fit: 58 GB with an f16 context cache on 64 GB)", [
+            ("4K context", 48.91, 58.29),
+            ("262K context", 35.63, 51.65),
+            ("768K context", 22.51, 41.21),
         ], "ms"),
         ("Reading a prompt (6,144 tokens with this much context already in place)", [
             ("262K context", 425.1, 487.2),
@@ -157,15 +164,69 @@ def chart(spec, theme):
     return "\n".join(o) + "\n"
 
 
+
+def chart_grouped(spec, theme):
+    """Bars grouped by context: each context is a shaded band holding one pair (upstream, changed) per run."""
+    t = THEMES[theme]
+    W, H = 820, 430
+    left, right, top, bottom = 56, 20, 104, 92
+    pw, ph = W - left - right, H - top - bottom
+    vmax = max(max(u, f) for _, runs in spec["contexts"] for _, u, f in runs)
+    ymax, step = nice_max(vmax * 1.12)
+    sy = lambda v: top + ph - v / ymax * ph
+    pad, inner, band_gap, gap = 14, 18, 14, 2
+    npairs = sum(len(r) for _, r in spec["contexts"]); nb = len(spec["contexts"])
+    fixed = nb * 2 * pad + sum(len(r) - 1 for _, r in spec["contexts"]) * inner + (nb - 1) * band_gap + npairs * gap
+    bw = (pw - fixed) / (2 * npairs)
+    o = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" '
+         f'role="img" aria-labelledby="t d" font-family="{FONT}">',
+         f'<title id="t">{spec["title"]}: upstream llama.cpp vs llama-qwen-metal-moe</title>',
+         '<desc id="d">' + "; ".join(f'{c} {r}: upstream {u}, this fork {f} tokens per second' for c, runs in spec["contexts"] for r, u, f in runs) + '</desc>',
+         f'<rect width="{W}" height="{H}" rx="8" fill="{t["surface"]}"/>',
+         f'<text x="{left - 36}" y="34" font-size="20" font-weight="600" fill="{t["ink"]}">{spec["title"]}</text>',
+         f'<text x="{left - 36}" y="58" font-size="13" fill="{t["ink2"]}">{spec["subtitle"]}</text>']
+    lx, ly = left - 36, 80
+    for label, color in (("upstream llama.cpp", t["base"]), ("llama-qwen-metal-moe", t["fork"])):
+        o.append(f'<rect x="{lx}" y="{ly - 10}" width="12" height="12" rx="2" fill="{color}"/>')
+        o.append(f'<text x="{lx + 18}" y="{ly}" font-size="13" fill="{t["ink2"]}">{label}</text>')
+        lx += 18 + len(label) * 7.2 + 24
+    # context bands first, so grid lines and bars sit on top of them
+    x = left; bands = []
+    for ctx, runs in spec["contexts"]:
+        bwid = 2 * pad + len(runs) * (2 * bw + gap) + (len(runs) - 1) * inner
+        bands.append((x, bwid, ctx, runs)); x += bwid + band_gap
+    for bx, bwid, ctx, runs in bands:
+        o.append(f'<rect x="{bx:.1f}" y="{top - 6}" width="{bwid:.1f}" height="{ph + 6 + 62}" rx="6" fill="{t["card"]}"/>')
+    v = 0
+    while v <= ymax + 1e-9:
+        y = sy(v)
+        o.append(f'<line x1="{left}" x2="{W - right}" y1="{y:.1f}" y2="{y:.1f}" stroke="{t["grid"] if v else t["axis"]}" stroke-width="1"/>')
+        o.append(f'<text x="{left - 8}" y="{y + 4:.1f}" font-size="11" text-anchor="end" fill="{t["ink2"]}">{v:g}</text>')
+        v += step
+    for bx, bwid, ctx, runs in bands:
+        px = bx + pad
+        for run, u, f in runs:
+            xu, xf = px, px + bw + gap
+            for xx, val, color in ((xu, u, t["base"]), (xf, f, t["fork"])):
+                o.append(bar(xx, sy(val), bw, ph + top - sy(val), color))
+                o.append(f'<text x="{xx + bw / 2:.1f}" y="{sy(val) - 6:.1f}" font-size="11" text-anchor="middle" fill="{t["ink2"]}">{val:.1f}</text>')
+            o.append(f'<text x="{xf + bw / 2:.1f}" y="{sy(f) - 22:.1f}" font-size="13" font-weight="600" text-anchor="middle" fill="{t["ink"]}">+{(f / u - 1) * 100:.0f}%</text>')
+            o.append(f'<text x="{px + bw + gap / 2:.1f}" y="{top + ph + 18}" font-size="11" text-anchor="middle" fill="{t["ink2"]}">{run}</text>')
+            px += 2 * bw + gap + inner
+        o.append(f'<text x="{bx + bwid / 2:.1f}" y="{top + ph + 44}" font-size="13" font-weight="600" text-anchor="middle" fill="{t["ink"]}">{ctx}</text>')
+    o.append(f'<text x="{left - 36}" y="{H - 14}" font-size="11" fill="{t["ink2"]}">{spec["note"]}</text>')
+    o.append('</svg>')
+    return "\n".join(o) + "\n"
+
 def main():
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     out = os.path.join(root, "docs", "img")
     os.makedirs(out, exist_ok=True)
-    for name, spec in (("reading", READING), ("generating", GENERATING)):
+    for name, spec, draw in (("reading", READING, chart_grouped), ("generating", GENERATING, chart_grouped)):
         for theme in THEMES:
             p = os.path.join(out, f"{name}-{theme}.svg")
             with open(p, "w") as fh:
-                fh.write(chart(spec, theme))
+                fh.write(draw(spec, theme))
             print(p)
     for theme in THEMES:
         p = os.path.join(out, f"summary-{theme}.svg")

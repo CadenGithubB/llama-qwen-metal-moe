@@ -13,7 +13,7 @@ changed, converted or re-quantized.
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/img/summary-dark.svg">
-    <img alt="Qwen 4 35B-A3B on an M1 Max, unmodified llama.cpp b12973 to this fork. Writing a reply, no MTP head: 4K 45.0 to 52.3 tokens/s (16% faster), 262K 30.1 to 47.5 (58%), 768K 17.6 to 42.1 (140%), 1M 15.4 to 40.3 (162%). Reading a prompt: 262K 425.1 to 487.2 (15%), 768K 232.6 to 366.8 (58%), 1M 191.1 to 332.0 (74%)." src="docs/img/summary-light.svg" width="820">
+    <img alt="Qwen 4 35B-A3B on an M1 Max, unmodified llama.cpp b12973 to this fork. Writing a reply, no MTP head: 4K 45.0 to 52.3 tokens/s (16% faster), 262K 30.1 to 47.5 (58%), 768K 17.6 to 42.1 (140%), 1M 15.4 to 40.3 (162%). Writing a reply with the MTP head: 4K 48.9 to 58.3 (19%), 262K 35.6 to 51.6 (45%), 768K 22.5 to 41.2 (83%). Reading a prompt: 262K 425.1 to 487.2 (15%), 768K 232.6 to 366.8 (58%), 1M 191.1 to 332.0 (74%)." src="docs/img/summary-light.svg" width="820">
   </picture>
 </p>
 
