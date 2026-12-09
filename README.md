@@ -64,10 +64,12 @@ until a re-run settles it. Sources and every other number: [docs/RESULTS.md](doc
   </picture>
 </p>
 
-<sub>Same machine, method and builds as above, on the Unsloth file (2 shards, 35.2 GB). This fork helps this quant a little
-less than Q4_K_M at short context, and the MTP head adds less on top of it (+7% at 4K: for this file the fork is fastest
-without the head at short context, 49.1 against 50.4 with it, within noise). 1M + head would need about 56 GB with an
-f16 context cache, so it was not run. The 4K reading run came out at 585.1 vs 593.0 t/s with the changed build loaded
+<sub>Same machine, method and builds as above, on the Unsloth file (2 shards, 35.2 GB). Plain generation gains about the same as
+Q4_K_M (+16% at 4K, +56% at 262K, +150% at 1M). The MTP head adds less on this file: the fork with the head is only 3% faster
+than the fork without it at 4K here (50.4 against 49.1), and in the more varied requests of the per-model test below the
+order is the other way round (50.7 plain against 49.0 with the head). So for this quant the head is worth little at short
+context; at 262K and beyond it still helps (46.4 against 44.9 at 262K). 1M + head would need about 56 GB with an f16 context
+cache, so it was not run. The 4K reading run came out at 585.1 vs 593.0 t/s with the changed build loaded
 first, the same order as the Q4_K_M run; the upstream-first re-check is pending.</sub>
 
 ## What gets faster
