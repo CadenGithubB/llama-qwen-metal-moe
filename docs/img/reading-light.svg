@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 400" width="760" height="400" role="img" aria-labelledby="t d" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+<title id="t">Reading a prompt: upstream llama.cpp vs llama-qwen-metal-moe</title>
+<desc id="d">4K context: upstream 622.1, this fork 619.0 tokens per second; 262K context: upstream 426.6, this fork 490.4 tokens per second; 1M context: upstream 193.7, this fork 321.7 tokens per second</desc>
+<rect width="760" height="400" rx="8" fill="#ffffff"/>
+<text x="20" y="34" font-size="20" font-weight="600" fill="#191919">Reading a prompt</text>
+<text x="20" y="58" font-size="13" fill="#666666">Tokens per second read when the conversation is already this long (higher is better)</text>
+<rect x="20" y="70" width="12" height="12" rx="2" fill="#8a8a8a"/>
+<text x="38" y="80" font-size="13" fill="#666666">upstream llama.cpp</text>
+<rect x="191.6" y="70" width="12" height="12" rx="2" fill="#257de0"/>
+<text x="209.6" y="80" font-size="13" fill="#666666">llama-qwen-metal-moe</text>
+<line x1="56" x2="740" y1="336.0" y2="336.0" stroke="#c2c2c2" stroke-width="1"/>
+<text x="48" y="340.0" font-size="11" text-anchor="end" fill="#666666">0</text>
+<line x1="56" x2="740" y1="278.0" y2="278.0" stroke="#e7e7e7" stroke-width="1"/>
+<text x="48" y="282.0" font-size="11" text-anchor="end" fill="#666666">200</text>
+<line x1="56" x2="740" y1="220.0" y2="220.0" stroke="#e7e7e7" stroke-width="1"/>
+<text x="48" y="224.0" font-size="11" text-anchor="end" fill="#666666">400</text>
+<line x1="56" x2="740" y1="162.0" y2="162.0" stroke="#e7e7e7" stroke-width="1"/>
+<text x="48" y="166.0" font-size="11" text-anchor="end" fill="#666666">600</text>
+<line x1="56" x2="740" y1="104.0" y2="104.0" stroke="#e7e7e7" stroke-width="1"/>
+<text x="48" y="108.0" font-size="11" text-anchor="end" fill="#666666">800</text>
+<path d="M113.0,336.0 V159.6 Q113.0,155.6 117.0,155.6 H165.0 Q169.0,155.6 169.0,159.6 V336.0 Z" fill="#8a8a8a"/>
+<text x="141.0" y="149.6" font-size="11" text-anchor="middle" fill="#666666">622.1</text>
+<path d="M171.0,336.0 V160.5 Q171.0,156.5 175.0,156.5 H223.0 Q227.0,156.5 227.0,160.5 V336.0 Z" fill="#257de0"/>
+<text x="199.0" y="150.5" font-size="11" text-anchor="middle" fill="#666666">619</text>
+<text x="199.0" y="134.5" font-size="13" font-weight="600" text-anchor="middle" fill="#191919">same</text>
+<text x="170.0" y="356" font-size="12" text-anchor="middle" fill="#191919">4K context</text>
+<path d="M341.0,336.0 V216.3 Q341.0,212.3 345.0,212.3 H393.0 Q397.0,212.3 397.0,216.3 V336.0 Z" fill="#8a8a8a"/>
+<text x="369.0" y="206.3" font-size="11" text-anchor="middle" fill="#666666">426.6</text>
+<path d="M399.0,336.0 V197.8 Q399.0,193.8 403.0,193.8 H451.0 Q455.0,193.8 455.0,197.8 V336.0 Z" fill="#257de0"/>
+<text x="427.0" y="187.8" font-size="11" text-anchor="middle" fill="#666666">490.4</text>
+<text x="427.0" y="171.8" font-size="13" font-weight="600" text-anchor="middle" fill="#191919">+15%</text>
+<text x="398.0" y="356" font-size="12" text-anchor="middle" fill="#191919">262K context</text>
+<path d="M569.0,336.0 V283.8 Q569.0,279.8 573.0,279.8 H621.0 Q625.0,279.8 625.0,283.8 V336.0 Z" fill="#8a8a8a"/>
+<text x="597.0" y="273.8" font-size="11" text-anchor="middle" fill="#666666">193.7</text>
+<path d="M627.0,336.0 V246.7 Q627.0,242.7 631.0,242.7 H679.0 Q683.0,242.7 683.0,246.7 V336.0 Z" fill="#257de0"/>
+<text x="655.0" y="236.7" font-size="11" text-anchor="middle" fill="#666666">321.7</text>
+<text x="655.0" y="220.7" font-size="13" font-weight="600" text-anchor="middle" fill="#191919">+66%</text>
+<text x="626.0" y="356" font-size="12" text-anchor="middle" fill="#191919">1M context</text>
+<text x="20" y="384" font-size="11" fill="#666666">M1 Max, Qwen4-35B-A3B Q4_K_M. Measured after the first 11 changes; the later ones target generation.</text>
+</svg>

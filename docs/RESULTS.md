@@ -1,0 +1,129 @@
+# Measured results
+
+**Base of the numbers:** unless a section says b12973, every number here was measured with the same changes
+applied to llama.cpp commit 2ed8d09, a newer llama.cpp than this repository's b12973 base. The changes are the
+same commits; the llama.cpp underneath differs. A re-measurement on b12973 is in progress and will replace them.
+
+Every number here is copied from the project's measurement notes. The notes themselves are not in this
+repository; each section names the note it comes from (`RECORD.md` = the Studio run record,
+`results/studio-20261207-reading-and-matrix/RECORD.md`; `improvements/NN-*.md` = one note per change).
+
+Machines:
+- **M1 Max** (Apple M1 Max, 32 GPU cores, 64 GB): all speed numbers and all model-level identity checks.
+- **base M1** (Apple M1, 8 GPU cores, 8 GB): unit tests (test-backend-ops, test-llama-archs) and script trials only.
+  Its speed numbers are not results and are not quoted here.
+
+"upstream" is llama.cpp commit 2ed8d09 (the base of branch `main`) built the same way, unless a section says
+b12973. Main model: Qwen4-35B-A3B Q4_K_M; "MTP head" is the Qwen 4 MTP draft head (Q8_0), draft max 3.
+"Identical" means the same generated text (server tests) or the same logit fingerprint (depth bench).
+
+## Qwen 4, llama-server, all20 (this fork's main) vs upstream
+
+2026-12-08, `RECORD.md` section "srv-all20". 400 tokens x 3 requests (write-code, edit-code, prose),
+temperature 0. Mean tokens/s:
+
+| setup | upstream | all20 |
+|---|---|---|
+| plain, 4096 context | 44.65 | 53.57 |
+| MTP head, 4096 | 52.02 | 61.05 |
+| plain, 262144 | 29.92 | 48.12 |
+| MTP head, 262144 | 37.92 | 56.01 |
+| unsloth UD-Q4_K_M, plain, 4096 | 42.35 | 49.27 |
+| unsloth UD-Q4_K_M, MTP head, 4096 | 47.71 | 53.34 |
+
+Every configuration gave the same text as upstream in the same mode. (The upstream MTP number at 262144 was 39.27
+in the all19 run of the same day; run-to-run variation of upstream.)
+
+## Qwen 4, reading a prompt at depth (upstream vs the first 11 changes)
+
+2026-12-07, `RECORD.md` section "Full comparison, upstream vs all11". Each run loads a saved context of the given
+length, reads 6144 more tokens in batches of 2048, then generates 32 tokens; 3 rounds, medians. Identical
+fingerprints. The changes after the eleventh target generation; a later one (last-block query skip) raised
+reading at 1M further, 322.8 -> 335.2 tokens/s.
+
+| context already in place | upstream read tokens/s | all11 read tokens/s | change |
+|---|---|---|---|
+| 4096 | 622.1 | 619.0 | same (noise) |
+| 262144 | 426.6 | 490.4 | +15% |
+| 1M | 193.7 | 321.7 | +66% |
+
+Reading a whole 262k document from empty with all20: 504.2 -> 558.5 tokens/s (long validation, below).
+
+## Qwen 4 at 1M context
+
+Not measured with all20. The latest 1M generation number is for an earlier stage (all15, the first 11 commits of `main`),
+2026-12-07, `RECORD.md` section "all15 vs upstream at 1M": llama-depth-bench, 3 rounds,
+upstream 67.87 ms/token, all15 25.50 ms/token (-62.4%, 14.7 -> 39.2 tokens/s), identical (fingerprint
+f75a96295e76d4bc). The MTP head at 1M was not measured.
+
+Prompt reading at 1M (all11 + last-block skip, 2026-12-07, `RECORD.md` "38 last-block query skip"):
+upstream 5.213 ms per token read, this stage 2.983 ms; identical.
+
+## qwopus3.6-coder 35B-A3B Q4_K_M (arch qwen35moe), plain
+
+2026-12-08, `RECORD.md` section "qwopus3.6-coder". Loaded from Ollama's blob file by llama-server.
+Same text as upstream in all 6 requests.
+
+| context | upstream tokens/s | all20 tokens/s | change |
+|---|---|---|---|
+| 4096 | 67.25 / 66.90 / 67.03 | 76.61 / 76.38 / 76.49 | +14.1% |
+| 65536 | 39.96 / 39.95 / 39.98 | 43.01 / 42.99 / 43.00 | +7.6% |
+
+## Ollama stopgap (Ollama v0.40.21 + llama.cpp b12973 + the same changes)
+
+2026-12-08, `RECORD.md` section "Ollama stopgap". qwopus3.6-coder 35B-A3B Q4_K_M through the Ollama API,
+context 24576, 400 tokens, temperature 0, 2 rounds, same llama-server flags for both:
+- text identical 8 of 8;
+- generation: installed Ollama 69.2-69.8 tokens/s, stopgap 78.8-79.6 (x1.13-1.15);
+- long prose (15,930-token prompt): 57.6 -> 64.6 tokens/s (x1.12);
+- prompt reading x1.0-1.17.
+
+See [OLLAMA.md](OLLAMA.md).
+
+## Identity across models (all20 vs upstream)
+
+2026-12-08, `RECORD.md` section "All-models validation". 266 comparisons, 0 differences:
+gemma-3-1b Q8_0, gemma-4-26B-A4B UD-Q4_K_M, gpt-oss-20b MXFP4, Inkling-2-Mini UD-Q4_K_M,
+Llama-3.1-8B Q4_K_M, Qwen3-30B-A3B Q4_K_M, Qwen3.8-27B UD-Q4_K_M (32 comparisons each: 2000-token generation,
+answers, seeded sampling, 8-turn chat, KLD statistics block equal to upstream's own control) and unsloth
+Qwen4-35B-A3B UD-Q4_K_M with the MTP head (42 comparisons).
+
+Most changes target shapes that only Qwen 4 has (for example the narrow Q8_0 matrices exist only in the Qwen 4
+files and the MTP heads, `RECORD.md` "PR 01 path check"); some (command-buffer size, expert kernel paths,
+sampler scan) are general.
+
+### Speed per model from the same run
+
+`RECORD.md` section "Speed per model from the all-models validation". Mean tokens/s over all generation,
+answer, seeded and chat requests, short context, single runs one after the other (not interleaved, no repeat
+rounds), so small differences are within noise. This was an identity run, not a speed benchmark.
+
+| model | upstream | all20 | change |
+|---|---|---|---|
+| Qwen4-35B-A3B UD-Q4_K_M, plain | 43.1 | 49.6 | +15.1% |
+| Qwen4-35B-A3B UD-Q4_K_M, MTP head | 48.5 | 54.1 | +11.5% |
+| Qwen3-30B-A3B Q4_K_M | 73.2 | 76.7 | +4.8% |
+| Qwen3.8-27B UD-Q4_K_M | 13.4 | 13.8 | +2.6% |
+| gemma-4-26B-A4B UD-Q4_K_M | 57.7 | 58.7 | +1.7% |
+| gpt-oss-20b MXFP4 | 72.0 | 73.1 | +1.6% |
+| Inkling-2-Mini UD-Q4_K_M | 18.2 | 18.3 | +0.9% |
+| Llama-3.1-8B Q4_K_M | 45.3 | 45.3 | +0.0% |
+| gemma-3-1b Q8_0 | 146.5 | 146.0 | -0.3% (within noise) |
+
+## Long validation, Qwen 4 + MTP head (all20 vs upstream)
+
+2026-12-08, `RECORD.md` section "Long validation". 48 comparisons, all identical:
+- 2000-token generations 20/20 (plain and MTP head);
+- answers 10/10 (thinking off; math, logic, a 40-item list, translation, JSON all correct in both builds);
+- needle in a 261,648-token document 6/6 (all 5 facts found by both builds; top-20 probabilities of the reply
+  identical);
+- seeded sampling 3/3 (temperature 0.8, seed 42);
+- 8-turn chat with cache reuse 8/8.
+- KLD (-c 4096, 20 chunks): all20's statistics block identical to upstream's own control (max KLD 0.000065,
+  same top token 99.998%).
+Speeds in the same run: plain generation 45.3-46.0 -> 53.4-55.2 tokens/s; reading 262k of text
+504.2 -> 558.5 tokens/s.
+
+## Per-change numbers
+
+See [CHANGES.md](CHANGES.md) (one section per commit, each with its source note).

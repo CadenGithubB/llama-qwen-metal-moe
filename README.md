@@ -1,103 +1,116 @@
-# llama.cpp
+# llama-qwen-metal-moe
 
-![llama.cpp](https://raw.githubusercontent.com/ggml-org/llama-brand/refs/heads/master/logo/svg/cover/llama-cpp/cover-llama-cpp-dark.svg)
+**Faster Qwen mixture-of-experts models on Apple Silicon: same model file, same answers.**
 
-<div align="center">
+A fork of [llama.cpp](https://github.com/ggml-org/llama.cpp) with speed-only changes to its Apple Metal backend,
+built on llama.cpp **b12973**: the exact version that Ollama v0.40.21 runs. So it works both as a plain llama.cpp
+and as the engine inside Ollama.
+On an M1 Max, Qwen 4 35B-A3B generates **17-20% faster at short context, 48-61% faster at 262K, and 2.7x
+faster at 1M**. Reading long prompts gets faster too. Every test gave **bit-identical output** to upstream
+llama.cpp: the same text, logit fingerprints and KLD statistics. The model file is not changed, converted or
+re-quantized.
 
-<b>LLM inference in C/C++</b>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/img/generating-dark.svg">
+    <img alt="Generating a reply, tokens per second, upstream vs this fork: 4K 44.65 vs 53.57; 4K with MTP head 52.02 vs 61.05; 262K 29.92 vs 48.12; 262K with MTP head 37.92 vs 56.01; 1M 14.7 vs 39.2" src="docs/img/generating-light.svg" width="760">
+  </picture>
+</p>
 
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://opensource.org/licenses/MIT)
-[![Release](https://img.shields.io/github/v/release/ggml-org/llama.cpp?color=brightgreen)](https://github.com/ggml-org/llama.cpp/releases?q=tag:v1)
-[![Nightly](https://img.shields.io/github/v/release/ggml-org/llama.cpp?label=nightly&filter=b*&color=orange)](https://github.com/ggml-org/llama.cpp/releases?q=b)
-[![Server](https://img.shields.io/github/actions/workflow/status/ggml-org/llama.cpp/server.yml?label=Server)](https://github.com/ggml-org/llama.cpp/actions/workflows/server.yml)
-[![Docker](https://img.shields.io/github/actions/workflow/status/ggml-org/llama.cpp/docker.yml?label=Docker)](https://github.com/ggml-org/llama.cpp/actions/workflows/docker.yml)
-[![Winget](https://img.shields.io/github/actions/workflow/status/ggml-org/llama.cpp/winget.yml?label=Winget)](https://github.com/ggml-org/llama.cpp/actions/workflows/winget.yml)
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/img/reading-dark.svg">
+    <img alt="Reading a prompt, tokens per second, upstream vs this fork: 4K 622.1 vs 619.0; 262K 426.6 vs 490.4; 1M 193.7 vs 321.7" src="docs/img/reading-light.svg" width="760">
+  </picture>
+</p>
 
-[v1.0.0](https://huggingface.co/blog/ggml-org/llama-cpp-v1) / [ggml](https://github.com/ggml-org/ggml) / [ops](https://github.com/ggml-org/llama.cpp/blob/master/docs/ops.md) / [maintainer PRs](https://github.com/ggml-org/llama.cpp/pulls?q=is%3Apr%20is%3Aopen%20draft%3AFalse%20(author%3Asanmai%20OR%20author%3Argerganov%20OR%20author%3AKitaitiMakoto%20OR%20author%3Adanbev%20OR%20author%3Aaldehir%20OR%20author%3Amax-krasnyansky%20OR%20author%3ACISC%20OR%20author%3Aggerganov%20OR%20author%3Aam17an%20OR%20author%3Ajhen0409%20OR%20author%3Abartowski1182%20OR%20author%3Anikwen%20OR%20author%3Ahipudding%20OR%20author%3Aravi9%20OR%20author%3AServeurpersoCom%20OR%20author%3Athelittlefireman%20OR%20author%3Apwilkin%20OR%20author%3Areeselevine%20OR%20author%3Angxson%20OR%20author%3Ajeffbolznv%20OR%20author%3Amarty1885%20OR%20author%3A0cc4m%20OR%20author%3ATitaniumtown%20OR%20author%3Aangt%20OR%20author%3AIMbackK%20OR%20author%3Aarthw%20OR%20author%3AJohannesGaessler%20OR%20author%3AORippler%20OR%20author%3Aruixiang63%20OR%20author%3Axctan%20OR%20author%3AmasterFoad%20OR%20author%3Aallozaur%20OR%20author%3AAndreas-Krebbel%20OR%20author%3Ayomaytk%20OR%20author%3Aaendk%20OR%20author%3Awine99%20OR%20author%3Agaugarg-nv%20OR%20author%3Ataronaeo%20OR%20author%3Aforforever73%20OR%20author%3Achaxu01%20OR%20author%3Alhez%20OR%20author%3AAlekseiNikiforovIBM%20OR%20author%3Anetrunnereve%20OR%20author%3Afairydreaming%20OR%20author%3Aynankani)%20sort%3Aupdated-desc) / [dev stats](https://github.com/ggml-org/llama.cpp-dev) / [lib llama API](https://github.com/ggml-org/llama.cpp/issues/9289) / [llama-server REST API](https://github.com/ggml-org/llama.cpp/issues/9291)
+<sub>Apple M1 Max (32 GPU cores, 64 GB), Qwen4-35B-A3B Q4_K_M. These charts were measured with the same changes
+on a newer llama.cpp (commit 2ed8d09); a re-measurement on this b12973 base is in progress. "Generating" is
+llama-server, 400 tokens × 3 requests at temperature 0; 1M was measured with the first 15 changes. "Reading" is
+6,144 new tokens read with a conversation of that length already in place, measured with the first 11 changes.
+Sources and every other number: [docs/RESULTS.md](docs/RESULTS.md).</sub>
 
-</div>
+## What gets faster
 
-## Description
+| Model | Change in generation speed |
+|---|---|
+| Qwen 4 35B-A3B (Q4_K_M, unsloth UD-Q4_K_M) | **+12% to +20%** at 4K, **+48% to +61%** at 262K, **+167%** at 1M |
+| qwopus3.6-coder 35B-A3B (Qwen 3.6 MoE) | **+14%** at 4K, **+8%** at 64K |
+| Qwen3-30B-A3B | +5% |
+| Qwen3.8-27B, gemma-4-26B-A4B, gpt-oss-20b, Inkling-2-Mini | +1% to +3% |
+| Llama-3.1-8B, gemma-3-1b (dense) | unchanged |
 
-The main goal of `llama.cpp` is to enable LLM (and MLLM) inference with minimal setup and state-of-the-art performance on a wide range of hardware - locally and in the cloud.
+Most of the work targets shapes that only the Qwen 4 family has. The biggest wins come from its long-context
+sparse attention. A few changes (command-buffer size, expert kernels, the sampler) help any model a little.
 
-The `llama.cpp` project is built on top of the [ggml](https://github.com/ggml-org/ggml) library.
+## How it stays identical
+
+- **Speed only:** kernels are fused, reordered or narrowed. The math and its order are kept wherever the result
+  could change.
+- **An off switch for every change:** an environment variable restores the original llama.cpp code path. Each
+  change also has a `*_VERIFY` self-check that runs both paths and reports any bit difference. The switches are
+  listed in [docs/CHANGES.md](docs/CHANGES.md).
+- **Checked on 8 models, 314 comparisons, 0 differences:**
+  - 2,000-token generations, answers, seeded sampling, 8-turn chats and KLD on every model;
+  - a 262K-token needle test and the MTP draft head on Qwen 4.
 
 ## Quick start
 
-A few options to get `llama.cpp` installed on your machine:
+To build from source:
 
 ```bash
-# curl
-curl -LsSf https://llama.app/install.sh | sh
-
-# powershell
-irm https://llama.app/install.ps1 | iex
+zsh kit/release/build-from-source.sh                 # -> build/bin/llama-server, build/bin/llama-cli
 ```
 
-- Visit https://llama.app and follow the instructions
-- Run with Docker - see our [Docker documentation](docs/docker.md)
-- Download pre-built binaries from the [releases page](https://github.com/ggml-org/llama.cpp/releases)
-- Build from source by cloning this repository - check out [our build guide](docs/build.md)
+(or the usual llama.cpp CMake build with `-DGGML_METAL=ON`). Then:
 
-Once installed:
-
-```sh
-# Download and run a model directly from Hugging Face
-llama cli -hf ggml-org/Qwen3.5-0.8B-GGUF
-
-# Launch OpenAI-compatible API server
-llama serve -hf ggml-org/Qwen3.5-0.8B-GGUF
+```bash
+zsh kit/release/start-server.sh MODEL.gguf [CONTEXT]   # MTP_HEAD=head.gguf to add the Qwen 4 draft head
+zsh kit/release/check.sh MODEL.gguf                    # same text with all changes on and all off?
 ```
 
-<table align="center">
-    <tr>
-        <td align="center" width=50%>
-            <img width="1310" height="888" alt="VLM session with `llama cli`" src="https://github.com/user-attachments/assets/88726b48-1713-48aa-a525-95a02e78afc4" />
-            <i>VLM session with <b>llama cli</b></i>
-        </td>
-        <td align="center">
-            <img width="1392" height="958" alt="Llama Chat, the built-in chat app, against `llama serve` running Qwen 3.6" src="https://github.com/user-attachments/assets/b402f972-2e32-4def-8771-8d849f08cf2e" />
-            <i>Llama Chat, the built-in chat app, against <b>llama serve</b></i>
-        </td>
-    </tr>
-<table>
+Everything else works like upstream llama.cpp; its README is kept as [README-llama.cpp.md](README-llama.cpp.md).
 
-## Documentation
+## Using it with Ollama
 
-#### Tools
+Ollama runs GGUF models through its own pinned copy of llama.cpp's `llama-server`. Ollama v0.40.21 pins b12973,
+the base of this repository. With [kit/studio/ollama_stopgap.sh](kit/studio/ollama_stopgap.sh) you can build
+your installed Ollama version against this source. Through the Ollama API on the M1 Max: **+13% to +15%**
+generation, identical text 8 of 8. Details: [docs/OLLAMA.md](docs/OLLAMA.md).
 
-- [cli](tools/cli/README.md)
-- [completion](tools/completion/README.md)
-- [server](tools/server/README.md)
-- [Text-to-speech (TTS) models](docs/multimodal/tts.md)
-- [GBNF grammars](grammars/README.md)
+## What is in this repository
 
-#### Development
+llama.cpp tag `b12973` + 18 change commits (one per change) + 5 test-only commits + docs and kit. The same
+changes are being offered to llama.cpp itself as pull requests against its current version.
 
-- [How to build](docs/build.md)
-- [Running on Docker](docs/docker.md)
-- [Build on Android](docs/android.md)
-- [Multi-GPU usage](docs/multi-gpu.md)
-- [Performance troubleshooting](docs/development/token_generation_performance_tips.md)
-- [GGML tips & tricks](https://github.com/ggml-org/llama.cpp/wiki/GGML-Tips-&-Tricks)
-- [XCFramework](docs/xcframework.md)
-- [Completions](docs/completions.md)
-- [Models](docs/models.md)
-- [Release process](docs/release.md)
+## Repository guide
 
-## Contributing
+- [docs/RESULTS.md](docs/RESULTS.md): every measured number, with its source and method.
+- [docs/CHANGES.md](docs/CHANGES.md): one section per commit: what it does, why, its measured effect, its off switch.
+- [docs/OLLAMA.md](docs/OLLAMA.md): the Ollama build.
+- [kit/](kit/README.md): the measurement and validation scripts behind the numbers, and the chart generator.
 
-- Contributors can open PRs
-- Collaborators will be invited based on contributions
-- Maintainers can push to branches in the `llama.cpp` repo and merge PRs into the `master` branch
-- Any help with managing issues, PRs and projects is very appreciated!
-- Read the [CONTRIBUTING.md](CONTRIBUTING.md) for more information
+## Limits
 
-## Acknowledgements
+- Measured on one M1 Max (32 GPU cores, 64 GB) and tested on one base M1 (8 GB). Other Apple chips are untested.
+- Some defaults were tuned on the M1 Max and may not suit other chips: command-buffer size 512, the short-row
+  kernel layout, the top-k width limits. Each can be switched off.
+- Speeds for models other than Qwen 4 and qwopus come from single runs of the identity check, so the small
+  differences are within noise.
+- The charts and most numbers were measured on the same changes applied to a newer llama.cpp (2ed8d09). The
+  b12973 numbers are being re-measured. 1M was measured with an earlier stage, and the MTP head does not fit at 1M
+  on a 64 GB Mac.
+- Metal compiles shaders per machine, so the `*_VERIFY` switches exist to re-check bit identity on your own
+  hardware.
+- This is an independent fork. It is not affiliated with or endorsed by the llama.cpp, Ollama or Qwen projects.
 
-- [yhirose/cpp-httplib](https://github.com/yhirose/cpp-httplib) - Single-header HTTP server, used by `llama-server` - MIT license
-- [nothings/stb](https://github.com/nothings/stb) - Single-header image format decoder, used by multimodal subsystem - Public domain
-- [nlohmann/json](https://github.com/nlohmann/json) - Single-header JSON library, used by various tools/examples - MIT License
-- [mackron/miniaudio](https://github.com/mackron/miniaudio) - Single-header audio format decoder, used by multimodal subsystem - Public domain
-- [sheredom/subprocess.h](https://github.com/sheredom/subprocess.h) - Single-header process launching solution for C and C++ - Public domain
+## Credit and license
+
+llama.cpp and ggml are the work of ggml-org and their contributors, and Ollama is the work of its authors. Both
+are MIT licensed. This fork keeps llama.cpp's [LICENSE](LICENSE) unchanged, and the changes here are under the
+same license.
+
+## AI assistance
+
+The changes, tests, scripts and documentation in this fork were written with AI assistance (Anthropic's
+Claude). All measurements were run on the machines named above.
