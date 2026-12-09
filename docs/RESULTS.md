@@ -31,9 +31,14 @@ Whole-document reading by the changed build: 605.7 (4K), 539.2 (262K), 463.8 (76
 
 **Identity on b12973** (`studio/b12973_numbers.sh`, long validation and all-models stages):
 - **Long Qwen 4 validation:** 2,000-token generations, answers, a 262K needle test, seeded sampling and an 8-turn
-  chat were all identical. Its KLD part is being re-run.
-- **All-models run (still running at the time of writing):** every model file finished so far is identical,
-  including the Qwen3.8-27B Q8_0 and UD-Q4_K_M files and Qwen4 Q4_0, with KLD.
+  chat were all identical. Its KLD check was covered by the all-models run below (Qwen4 Q4_K_M).
+- **All models, 14 files, 488 comparisons, 0 differences** (KLD statistics block equal to upstream's own control
+  on every file), `RECORD.md` "b12973 identity, all models":
+  - Qwen4-35B-A3B Q4_0, Q4_K_M, Q5_K_M and Unsloth UD-Q4_K_M: 42 comparisons each, plain and with the MTP head.
+    Q6_K was not run: the 53.3 GB file does not fit the GPU with the head.
+  - Qwen3.8-27B Q8_0 and UD-Q4_K_M: 32 each.
+  - gemma-3-1b Q8_0, gemma-4-26B-A4B UD-Q4_K_M, gpt-oss-20b MXFP4, Inkling-2-Mini UD-Q4_K_M, Llama-3.1-8B Q4_K_M
+    and Q8_0, Qwen3-30B-A3B Q4_K_M, Qwen3.5-0.8B Q8_0: 32 each.
 
 
 Every number here is copied from the project's measurement notes. The notes themselves are not in this

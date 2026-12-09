@@ -62,8 +62,10 @@ sparse attention. A few changes (command-buffer size, expert kernels, the sample
   listed in [docs/CHANGES.md](docs/CHANGES.md).
 - **Checked on many models, 0 differences:**
   - **On this b12973 base:** every Qwen 4 speed request above; a long Qwen 4 validation (2,000-token generations,
-    answers, a 262K-token needle test, seeded sampling, 8-turn chat); and an identity run over 15 model files,
-    every one finished so far identical (still running).
+    answers, a 262K-token needle test, seeded sampling, 8-turn chat); and **14 model files, 488 comparisons, 0
+    differences**, KLD included: Qwen 4 Q4_0, Q4_K_M, Q5_K_M and Unsloth UD-Q4_K_M (with the MTP head), Qwen3.8-27B
+    Q8_0 and UD-Q4_K_M, Qwen3-30B-A3B, Qwen3.5-0.8B, gemma-4-26B-A4B, gemma-3-1b, gpt-oss-20b, Inkling-2-Mini,
+    Llama-3.1-8B Q4_K_M and Q8_0.
   - **On the same changes over llama.cpp 2ed8d09:** 8 models, 314 comparisons, KLD statistics included.
   - **What's compared:** 2,000-token generations, answers, seeded sampling, 8-turn chats and KLD on every model,
     plus the MTP draft head on Qwen 4.
