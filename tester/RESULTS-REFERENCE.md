@@ -56,7 +56,7 @@ Reading 6,144 more tokens: 262K 414.8 -> 496.7 (+20%), 768K 230.2 -> 364.0 (+58%
 | 768K | 233 → 367 (**+58%**) |
 | 1M | 191 → 332 (**+74%**) |
 
-At 4K, reading is unchanged: 622 vs 619 in an interleaved run on a newer llama.cpp. A single run on this base read 610 vs 577 with the changed build always loading first. The first build after a model load has read slower in other tests too, so that run is likely an order effect; it is being re-run.
+At 4K, reading is unchanged: 609.6 vs 577.1 t/s with the changed build loaded first and 604.3 vs 630.0 with upstream loaded first (average 607 vs 604, -0.6%). The build loaded first after a model start reads slower, which is why the test script loads the changed build first for the document and the stock build second: expect a few percent of noise at 4K either way.
 
 ## Through Ollama
 

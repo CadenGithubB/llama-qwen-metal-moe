@@ -22,10 +22,14 @@ Reading 6,144 more tokens at that depth (tokens/s, one run each):
 
 | context | upstream → changed |
 |---|---|
-| 4K | 609.6 → 577.1 (single run, not used in the charts: the changed build always loaded first, and the first build after a model load read slower in earlier tests too, about 680 vs 785; interleaved on 2ed8d09 it was 622.1 → 619.0; re-run pending) |
+| 4K | 609.6 → 577.1 with the changed build loaded first; 604.3 → 630.0 with upstream loaded first (re-check, 2026-12-09); averaged over both orders 606.9 → 603.6 (−0.6%, unchanged). Not in the charts because the result depends on which build loads first. |
 | 262K | 425.1 → 487.2 (+14.6%) |
 | 768K | 232.6 → 366.8 (+57.7%) |
 | 1M | 191.1 → 332.0 (+73.7%) |
+
+Load-order check at 4K (2026-12-09, upstream b12973 loaded and read the document first, changed build second): plain
+writing 45.07 → 54.27 tokens/s (+20.4%), with the MTP head 49.89 → 59.08 (+18.4%), text identical. The tables above measure
+the changed build first, so they slightly understate it (+16.1% and +19.2% there).
 
 Whole-document reading by the changed build: 605.7 (4K), 539.2 (262K), 463.8 (768K), 433.1 (1M) tokens/s.
 

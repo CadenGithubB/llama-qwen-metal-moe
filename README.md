@@ -36,10 +36,11 @@ text, logit fingerprints and KLD statistics. The model file is not changed, conv
 <sub>Apple M1 Max (32 GPU cores, 64 GB), llama.cpp b12973 against b12973 with these changes, December 2026. "Generating" is llama-server, 400 tokens × 3 requests at temperature 0, identical text in every
 request; "head" is the Qwen 4 MTP draft head. There is no 1M + head bar: 1M context plus the MTP head needs about 58 GB of GPU memory with the context cache at full (f16, unquantized) precision: more than the ~53 GB a 64 GB Mac lets the GPU use by default. "Reading" is
 6,144 new tokens read with a conversation of that length already in place, one run each. At short context these
-changes leave reading speed unchanged (622.1 vs 619.0 t/s at 4K, interleaved, on an earlier llama.cpp). The single
-b12973 run at 4K read 609.6 vs 577.1 with the changed build always loading first, and the build that runs first
-after a model loads has read slower in earlier tests as well (about 680 vs 785 t/s), so that point is left out
-until a re-run settles it. Sources and every other number: [docs/RESULTS.md](docs/RESULTS.md).</sub>
+changes leave reading speed unchanged. 4K reading measured 609.6 vs 577.1 t/s with the changed build loaded first and
+604.3 vs 630.0 with upstream loaded first, which averages to 607 vs 604 (-0.6%, within noise): the build loaded first
+after a model start reads slower, so the 4K point is left out of the chart rather than picking one order. The charts
+measure the changed build first, which if anything understates it (at 4K it wrote 54.3 t/s plain when measured second,
+against 52.3 when first). Sources and every other number: [docs/RESULTS.md](docs/RESULTS.md).</sub>
 
 ### Qwen 4 35B-A3B UD-Q4_K_M (Unsloth, the most-downloaded Qwen 4 quant)
 
@@ -69,8 +70,9 @@ Q4_K_M (+16% at 4K, +56% at 262K, +150% at 1M). The MTP head adds less on this f
 than the fork without it at 4K here (50.4 against 49.1), and in the more varied requests of the per-model test below the
 order is the other way round (50.7 plain against 49.0 with the head). So for this quant the head is worth little at short
 context; at 262K and beyond it still helps (46.4 against 44.9 at 262K). 1M + head would need about 56 GB with an f16 context
-cache, so it was not run. The 4K reading run came out at 585.1 vs 593.0 t/s with the changed build loaded
-first, the same order as the Q4_K_M run; the upstream-first re-check is pending.</sub>
+cache, so it was not run. The 4K reading run (585.1 vs 593.0 t/s) had the changed build loaded first; the Q4_K_M
+re-check in the other order shows that is a load-order effect, so 4K reading is most likely unchanged for this file
+too (not re-run for this file).</sub>
 
 ## What gets faster
 
