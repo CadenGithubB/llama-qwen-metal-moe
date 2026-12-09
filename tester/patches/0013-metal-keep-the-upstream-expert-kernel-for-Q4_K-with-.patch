@@ -1,0 +1,44 @@
+From 681f50d72e283429fd3317de4cefd4f6eeb94cc0 Mon Sep 17 00:00:00 2001
+From: CadenGithubB <136710591+CadenGithubB@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 18:58:47 -0500
+Subject: [PATCH 13/23] metal : keep the upstream expert kernel for Q4_K with
+ more columns than rows
+
+Port to llama.cpp tag b12973 (the version Ollama v0.40.21 pins). The numbers
+below were measured with the same change on the 2ed8d09-based build.
+
+Q4_K expert matrices with more columns than rows (2048 > 512 in Qwen 4) keep
+the upstream kernel instead of the shape-constant one.
+
+Why: on the M1 Max that shape was +3.0 to +4.9% slower per call with the
+constants at 2-4 tokens, every round (results/studio-20261207-reading-and-matrix/RECORD.md, "cpx kernel alone"). At model level
+the filter made no measurable difference (all18 with and without it, results/studio-20261207-reading-and-matrix/RECORD.md
+"srv-all18 on the Studio"); it is kept on the kernel-level evidence.
+
+Identity: MUL_MAT_ID 1281/1281 with defaults and with GGML_METAL_MVID_FC_ALL.
+
+Switch: GGML_METAL_MVID_FC_ALL=1 gives every Q4_K shape the constants again.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ ggml/src/ggml-metal/ggml-metal-device.cpp | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
+index 2bd0029c0..fe07afaaa 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
+@@ -1518,6 +1518,13 @@ bool ggml_metal_library_mul_mv_id_fc(const ggml_tensor * op) {
+     if (op->src[0]->type != GGML_TYPE_Q4_K && op->src[0]->type != GGML_TYPE_Q6_K) {
+         return false;
+     }
++    // Q4_K with more columns than rows (2048 > 512 on the M1 Max): measured slower with the constants at 2-4 tokens
++    // (+3 to +5% per call, every round) and no better at 1 token, so it keeps the upstream kernel.
++    // GGML_METAL_MVID_FC_ALL=1 gives every Q4_K shape the constants again (to measure).
++    static const bool fc_all = getenv("GGML_METAL_MVID_FC_ALL") != nullptr;
++    if (!fc_all && op->src[0]->type == GGML_TYPE_Q4_K && op->src[0]->ne[0] > op->ne[0]) {
++        return false;
++    }
+     // every constant must be positive and fit an int
+     const int64_t lim = 1 << 30;
+     const int64_t v[10] = {

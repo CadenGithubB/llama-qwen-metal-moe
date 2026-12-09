@@ -1,0 +1,55 @@
+From 4c10ea6a2108eeb5da84b6c3ad832098e0fcf35c Mon Sep 17 00:00:00 2001
+From: CadenGithubB <136710591+CadenGithubB@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 18:58:47 -0500
+Subject: [PATCH 15/23] metal : two-step top-k for 2-4 rows from 65536 columns
+
+Port to llama.cpp tag b12973 (the version Ollama v0.40.21 pins). The numbers
+below were measured with the same change on the 2ed8d09-based build.
+
+Lowers the width at which several rows take the two-step top-k from 131072 to
+65536 score columns (about 262k tokens of context).
+
+Measured on the M1 Max, 262144 depth, 4-token pass, 2026-12-07 (results/studio-20261207-reading-and-matrix/RECORD.md, "cpg gate
+fold and top-k", topk-wide row): 35.813 -> 35.374 ms per pass (-0.439 ms).
+
+Identity: TOP_K 884/884 on the M1 Max, also with GGML_METAL_TOP_K_TWO_VERIFY
+(results/studio-20261207-reading-and-matrix/RECORD.md, "srv-all18 on the Studio").
+
+Switches: GGML_METAL_TOP_K_ROWS_MIN_COLS=131072 restores the previous limit;
+GGML_METAL_TOP_K_ROWS_OFF turns the multi-row form off.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ ggml/src/ggml-metal/ggml-metal-impl.h  | 2 +-
+ ggml/src/ggml-metal/ggml-metal-ops.cpp | 5 +++--
+ 2 files changed, 4 insertions(+), 3 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-impl.h b/ggml/src/ggml-metal/ggml-metal-impl.h
+index 31366a69f..fa4624cd1 100644
+--- a/ggml/src/ggml-metal/ggml-metal-impl.h
++++ b/ggml/src/ggml-metal/ggml-metal-impl.h
+@@ -1353,7 +1353,7 @@ typedef struct {
+ #define GGML_METAL_TOP_K_TWO_NSCR(k)     (2*GGML_METAL_TOP_K_TWO_NW*(k) + GGML_METAL_TOP_K_TWO_NW) // uint32: candidates, then one overflow flag per chunk
+ #define GGML_METAL_TOP_K_TWO_ROWS_MAX    8                                 // cpg: most rows that can take the two steps
+ #define GGML_METAL_TOP_K_TWO_ROWS_DEF    4                                 // cpg: rows that take them by default
+-#define GGML_METAL_TOP_K_TWO_ROWS_MIN_COLS 131072                          // cpg: 2+ rows take them only from this width
++#define GGML_METAL_TOP_K_TWO_ROWS_MIN_COLS 65536                           // cpg: 2+ rows take them only from this width
+ #define GGML_METAL_TOP_K_TWO_NWORK       (1024 + 1024 + 32 + 32)           // threadgroup scratch of step 1 in uint32
+ 
+ // widths at or above this use the threadgroup FWHT kernel, one row per threadgroup
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 2ebc183e4..1fad4bb8d 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -7362,8 +7362,9 @@ static bool ggml_metal_op_top_k_use_two(const ggml_tensor * op) {
+     // (1..8) sets the limit; the default is 4 because the scratch of more rows can exceed what the start-up
+     // plan gave the node (512 rows of 512 indices), which would force a new memory plan. Both are read once.
+     // GGML_METAL_TOP_K_ROWS_MIN_COLS=N: 2 or more rows take the two steps only from N score columns (default
+-    // 131072, about 512k tokens of context). On the M1 (8 GPU cores) 4 rows were slower with the two steps at
+-    // 65536 columns and faster from 196608. A lone row is not affected. Read once.
++    // 65536, from about 261,888 tokens of context for one sequence). On the M1 Max (32 GPU cores) 4 rows at 65536 columns were 0.44 ms per
++    // pass faster with the two steps (Qwen 4, every round); narrower was not measured there. On the M1 (8 GPU
++    // cores) 4 rows were slower at 65536 columns and faster from 196608. A lone row is not affected. Read once.
+     static const int64_t rows_max = []() -> int64_t {
+         if (getenv("GGML_METAL_TOP_K_ROWS_OFF") != nullptr) {
+             return 1;

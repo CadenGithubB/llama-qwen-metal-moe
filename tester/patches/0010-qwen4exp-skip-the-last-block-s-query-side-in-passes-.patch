@@ -1,0 +1,281 @@
+From 5a9223008fd9ebb808b52bd3ca7f38e6b0ccee72 Mon Sep 17 00:00:00 2001
+From: CadenGithubB <136710591+CadenGithubB@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 18:58:46 -0500
+Subject: [PATCH 10/23] qwen4exp : skip the last block's query side in passes
+ without output
+
+Port to llama.cpp tag b12973 (the version Ollama v0.40.21 pins). The numbers
+below were measured with the same change on the 2ed8d09-based build.
+
+While reading a prompt most passes have no output row, but the last block
+still computed its whole query side (indexer scoring, top-k, Q projection,
+attention, gate, output projection) and then cropped it to zero rows. In such
+passes it now builds only the cache writes (K, V, indexer keys and pooled
+keys). Used only when the model has another sparse-attention block.
+The skip changed the memory layout planned for the next generation graph and
+cost about 0.4 ms per generated token; the next pass with outputs now
+re-reserves with the start-up worst-case parameters, which restores the
+start-up layout.
+
+Measured on the M1 Max, 2026-12-07 (results/studio-20261207-reading-and-matrix/RECORD.md, "38 last-block query skip" and
+"Layout fix"; results/improvements/18-last-block-query-skip.md, results/improvements/24-last-block-skip-layout-fix.md):
+prompt reading on vs off, 1M depth 3.098 -> 2.983 ms/token (-3.7%),
+262144 depth -1.0% / -0.9%, 4096 depth -1.8% / -1.6% (two runs). Generation at 4096: skip off 18.92 ms,
+skip without the layout fix 19.29 ms, skip with the fix 18.89 ms.
+
+Identity: fingerprints equal upstream's; test-llama-archs state comparison
+byte-identical with the skip on and off.
+
+Off switches: LLAMA_QWEN4_LAST_BLOCK_SKIP_OFF (no skip),
+LLAMA_LAYOUT_RESERVE_OFF (layout fix only).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/llama-context.cpp   | 30 +++++++++++++++++
+ src/llama-context.h     |  4 +++
+ src/llama-graph.cpp     |  2 ++
+ src/llama-graph.h       |  4 +++
+ src/models/models.h     |  6 ++--
+ src/models/qwen4exp.cpp | 71 +++++++++++++++++++++++++++++++++++++++--
+ 6 files changed, 112 insertions(+), 5 deletions(-)
+
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index 8de28ed38..c71da454d 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -772,6 +772,7 @@ void llama_context::sched_reserve() {
+     }
+ 
+     sched_need_reserve = false;
++    sched_layout_reduced = false;
+ 
+     LLAMA_LOG_INFO("%s: reserving ...\n", __func__);
+ 
+@@ -1820,6 +1821,30 @@ bool llama_context::set_adapter_cvec(
+ }
+ 
+ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, llm_graph_type gtype, llama_memory_context_i * mctx, ggml_status & ret) {
++    // a shortened graph (no output rows, see llm_graph_result::layout_reduced) made the allocator re-plan the
++    // compute buffer layout from that graph, and the next full graph would then be planned from itself as well.
++    // a full pass and every generation token after it would run with another layout than when no graph is ever
++    // shortened, and on the M1 Max that layout costs time (more memory overlaps between kernels, more waits).
++    // so before the next graph with outputs, reserve the scheduler from the same worst-case graph as at start-up:
++    // that graph then gets the start-up layout. once per shortened -> full transition, never per generated token
++    // (the generation graph is reused). LLAMA_LAYOUT_RESERVE_OFF=1 restores the upstream behaviour
++    if (sched_layout_reduced && n_outputs > 0 && memory) {
++        static const bool layout_reserve_off = getenv("LLAMA_LAYOUT_RESERVE_OFF") != nullptr;
++
++        sched_layout_reduced = false;
++
++        if (!layout_reserve_off) {
++            const uint32_t n_seqs    = cparams.n_seq_max;
++            const uint32_t n_tokens  = std::min(cparams.n_ctx, cparams.n_ubatch);
++            const uint32_t n_outs    = std::min(n_tokens, cparams.n_outputs_max);
++
++            const auto mctx_full = memory->init_full();
++            if (!mctx_full || !graph_reserve(n_tokens, n_seqs, n_outs, mctx_full.get())) {
++                LLAMA_LOG_WARN("%s: failed to reserve the worst-case graph again, keeping the current layout\n", __func__);
++            }
++        }
++    }
++
+     if (mctx && !mctx->apply()) {
+         LLAMA_LOG_ERROR("%s: failed to apply memory context\n", __func__);
+         ret = GGML_STATUS_FAILED;
+@@ -1865,6 +1890,11 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+         gf_res_prev_active = res;
+     }
+ 
++    // a reused graph keeps the flag of the build it came from
++    if (res->layout_reduced) {
++        sched_layout_reduced = true;
++    }
++
+     // set the input data for the input tensors
+     {
+         //const auto t_start_us = ggml_time_us();
+diff --git a/src/llama-context.h b/src/llama-context.h
+index e7ababe51..6065b060d 100644
+--- a/src/llama-context.h
++++ b/src/llama-context.h
+@@ -414,6 +414,10 @@ private:
+ 
+     bool sched_need_reserve = true;
+ 
++    // the last allocated graph was shortened by the model (llm_graph_result::layout_reduced), so the allocator
++    // re-planned the compute buffer layout from it; the next full graph is reserved from the worst case again
++    bool sched_layout_reduced = false;
++
+     // whether the reserve graph has a logits tensor, set in sched_reserve()
+     // true until then, because the first output_reserve() runs before any graph is reserved
+     bool graph_has_logits = true;
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index e14fd2a86..d5918acba 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -1643,6 +1643,8 @@ void llm_graph_result::reset() {
+     fused_nodes.clear();
+     hdmd_inputs.clear();
+ 
++    layout_reduced = false;
++
+     const size_t meta_size = ggml_tensor_overhead()*max_nodes + ggml_graph_overhead_custom(max_nodes, false);
+     if (meta_size != buf_compute_meta_size) {
+         // not make_unique: it would zero the whole reserve and make its pages resident
+diff --git a/src/llama-graph.h b/src/llama-graph.h
+index 4406399cc..fb62c9512 100644
+--- a/src/llama-graph.h
++++ b/src/llama-graph.h
+@@ -1080,6 +1080,10 @@ public:
+ 
+     std::map<std::pair<const ggml_tensor *, const ggml_tensor *>, ggml_tensor *> hdmd_inputs;
+ 
++    // set by a model that built a shortened graph (fewer nodes than the reserved worst case) for this ubatch,
++    // see llama_context::process_ubatch: the next full graph gets the memory layout planned at start-up again
++    bool layout_reduced = false;
++
+     ggml_context_ptr ctx_compute;
+ 
+     // memory buffers used to evaluate the model
+diff --git a/src/models/models.h b/src/models/models.h
+index ebb1f2113..9f02e1aca 100644
+--- a/src/models/models.h
++++ b/src/models/models.h
+@@ -3182,7 +3182,8 @@ struct llama_model_qwen4exp : public llama_model_base {
+           llm_graph_input_kpool * inp_kpool,
+                     ggml_tensor * cur,
+                     ggml_tensor * inp_pos,
+-                            int   il);
++                            int   il,
++                           bool   state_only = false); // only the cache writes, returns null
+ 
+         // dense self-attention over the cells the QSA mask keeps
+         ggml_tensor * build_attn_qsa(
+@@ -3204,7 +3205,8 @@ struct llama_model_qwen4exp : public llama_model_base {
+           llm_graph_input_kpool * inp_kpool,
+                     ggml_tensor * cur,
+                     ggml_tensor * inp_pos,
+-                            int   il);
++                            int   il,
++                           bool   state_only = false); // only the key cache writes, returns null
+ 
+         ggml_tensor * build_layer_attn_linear(
+              llm_graph_input_rs * inp,
+diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
+index e88a12ee9..8e6d01982 100644
+--- a/src/models/qwen4exp.cpp
++++ b/src/models/qwen4exp.cpp
+@@ -496,6 +496,17 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
+     ggml_tensor * inp_pos     = build_inp_pos();
+     ggml_tensor * inp_out_ids = build_inp_out_ids();
+ 
++    // a pass with no output row needs only the cache writes of the last block:
++    // its attention result would be cropped to zero rows anyway
++    // only while another QSA block still reads the shared k-pool inputs: with a single QSA block the
++    // inputs would be left without a reader, and a 2-layer test model then stored wrong keys
++    static const bool last_skip_off = getenv("LLAMA_QWEN4_LAST_BLOCK_SKIP_OFF") != nullptr;
++    bool other_qsa = false;
++    for (int il = 0; il < n_layer - 1; ++il) {
++        other_qsa = other_qsa || (!hparams.is_recr(il) && hparams.dsv4_compress_ratios[il] > 0);
++    }
++    const bool last_state_only = !last_skip_off && other_qsa && n_outputs == 0 && crop_before_nextn(inp_out_ids);
++
+     // the wide residual starts as hc identical copies of the embedding
+     ggml_tensor * res_hc = ggml_repeat_4d(ctx0,
+             ggml_reshape_3d(ctx0, inpL, n_embd, 1, n_tokens),
+@@ -526,8 +537,18 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
+ 
+         ggml_build_forward_expand(gf, cur);
+ 
++        // only for a QSA block; a dense block keeps the full path
++        const bool state_only = last_state_only && il == n_layer - 1 && !hparams.is_recr(il) &&
++            inp_kpool != nullptr && hparams.dsv4_compress_ratios[il] > 0;
++
+         if (hparams.is_recr(il)) {
+             cur = build_layer_attn_linear(inp->get_recr(), cur, il);
++        } else if (state_only) {
++            build_layer_attn(inp->get_attn(), mctx_hyb, inp_kpool, cur, inp_pos, il, true);
++            // fewer nodes than the reserved graph: the allocator plans a layout of its own for this pass
++            res->layout_reduced = true;
++            // any [n_embd, n_tokens] tensor will do: the crop below leaves zero rows of it
++            cur = attn_mix.cur;
+         } else {
+             cur = build_layer_attn(inp->get_attn(), mctx_hyb, inp_kpool, cur, inp_pos, il);
+         }
+@@ -823,7 +844,8 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
+         llm_graph_input_kpool *                 inp_kpool,
+         ggml_tensor *                           cur,
+         ggml_tensor *                           inp_pos,
+-        int                                     il) {
++        int                                     il,
++        bool                                    state_only) {
+     const llama_kv_cache_context * mctx_idx = mctx_hyb->get_idx();
+ 
+     const int64_t idx_dim = hparams.indexer_head_size;
+@@ -866,6 +888,10 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
+     // scatter the fresh pooled keys into their rep rows, then gather all n_pool of them by cell:
+     // the older pools come from the rows earlier ubatches wrote
+     ggml_build_forward_expand(gf, kpool_cache.scatter_pooled(pooled_new, inp_kpool->new_pool_rep));
++    if (state_only) {
++        // the keys are stored: the scoring below only serves the query side
++        return nullptr;
++    }
+     ggml_tensor * pooled = kpool_cache.gather_pooled(inp_kpool->pool_cells);
+     pooled = ggml_reshape_3d(ctx0, pooled, idx_dim, 1, n_pool);
+     cb(pooled, "indexer_k", il);
+@@ -1021,14 +1047,53 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn(
+         llm_graph_input_kpool *   inp_kpool,
+         ggml_tensor *             cur,
+         ggml_tensor *             inp_pos,
+-        int                       il) {
++        int                       il,
++        bool                      state_only) {
+     const int64_t n_embd_head = hparams.n_embd_head_v();
+     GGML_ASSERT(n_embd_head == hparams.n_embd_head_k());
+ 
+     // indexer reads the same block input as q/k/v; no cache or no ratio means dense
+     const bool qsa = inp_kpool != nullptr && hparams.dsv4_compress_ratios[il] > 0;
+ 
+-    ggml_tensor * sel = qsa ? build_qsa_sel(mctx_hyb, inp_kpool, cur, inp_pos, il) : nullptr;
++    ggml_tensor * sel = qsa ? build_qsa_sel(mctx_hyb, inp_kpool, cur, inp_pos, il, state_only) : nullptr;
++
++    if (state_only) {
++        GGML_ASSERT(qsa);
++
++        // the same K and V ops as below, then the cache writes of build_attn_qsa; no query side
++        ggml_tensor * Kcur = build_lora_mm(model.layers[il].wk, cur);
++        cb(Kcur, "Kcur", il);
++
++        ggml_tensor * Vcur = build_lora_mm(model.layers[il].wv, cur);
++        cb(Vcur, "Vcur", il);
++
++        Kcur = ggml_reshape_3d(ctx0, Kcur, n_embd_head, n_head_kv, n_tokens);
++        Kcur = build_norm(Kcur, model.layers[il].attn_k_norm, nullptr, LLM_NORM_RMS, il);
++        cb(Kcur, "Kcur_normed", il);
++
++        Vcur = ggml_reshape_3d(ctx0, Vcur, n_embd_head, n_head_kv, n_tokens);
++
++        Kcur = build_rope(Kcur, inp_pos, il);
++
++        cb(Kcur, "Kcur", il);
++        cb(Vcur, "Vcur", il);
++
++        if (inp->self_k_rot[il]) {
++            Kcur = llama_mul_mat_hadamard(ctx0, Kcur, inp->self_k_rot[il]);
++        }
++
++        if (inp->self_v_rot[il]) {
++            Vcur = llama_mul_mat_hadamard(ctx0, Vcur, inp->self_v_rot[il]);
++        }
++
++        ggml_build_forward_expand(gf, Vcur);
++        ggml_build_forward_expand(gf, Kcur);
++
++        ggml_build_forward_expand(gf, inp->mctx->cpy_k(ctx0, Kcur, inp->get_k_idxs(), il));
++        ggml_build_forward_expand(gf, inp->mctx->cpy_v(ctx0, Vcur, inp->get_v_idxs(), il));
++
++        return nullptr;
++    }
+ 
+     // Qwen3Next uses a single Q projection that outputs query + gate
+     ggml_tensor * Qcur_full = build_lora_mm(model.layers[il].wq, cur); // [ (n_embd_head * 2) * n_head, n_tokens ]

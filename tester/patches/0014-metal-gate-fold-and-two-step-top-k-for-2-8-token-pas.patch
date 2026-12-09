@@ -1,0 +1,617 @@
+From e034be392a515018caab0cb954911ff540e02e6c Mon Sep 17 00:00:00 2001
+From: CadenGithubB <136710591+CadenGithubB@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 18:58:47 -0500
+Subject: [PATCH 14/23] metal : gate fold and two-step top-k for 2-8 token
+ passes
+
+Port to llama.cpp tag b12973 (the version Ollama v0.40.21 pins). The numbers
+below were measured with the same change on the 2ed8d09-based build.
+
+Extends two single-token paths to the few-token passes that check MTP drafts:
+- gate fold at 2..8 tokens: a copy of the few-row Q8_0 MMA kernel whose store
+  also writes the SCALE and silu outputs;
+- two-step top-k for 2..4 rows (each row its own scratch), by default only for
+  wide rows.
+
+Measured on the M1 Max, 4-token pass with all tokens giving logits, 3 rounds,
+2026-12-07 (results/studio-20261207-reading-and-matrix/RECORD.md, "cpg gate fold and top-k"; results/improvements/29-cpg-check-pass.md):
+4096 depth 31.659 -> 31.170 ms per pass (-0.489 ms), 262144 depth
+35.813 -> 35.262 ms (-0.552 ms), faster in every round.
+
+Identity: output equal to upstream at 4096 and 262144, self-check clean, gate
+fold fired.
+
+Off switches: GGML_METAL_GATE_FOLD_ROWS_OFF, GGML_METAL_TOP_K_ROWS_OFF
+(self-checks: GGML_METAL_GATE_FOLD_ROWS_VERIFY, GGML_METAL_TOP_K_TWO_VERIFY).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ ggml/src/ggml-metal/ggml-metal-device.cpp    |  48 +++++
+ ggml/src/ggml-metal/ggml-metal-device.h      |   1 +
+ ggml/src/ggml-metal/ggml-metal-fusion.cpp    |  21 ++-
+ ggml/src/ggml-metal/ggml-metal-impl.h        |   3 +
+ ggml/src/ggml-metal/ggml-metal-ops.cpp       | 151 ++++++++++++++-
+ ggml/src/ggml-metal/kernels/argsort.metal    |  13 +-
+ ggml/src/ggml-metal/kernels/mul_mv_mma.metal | 184 +++++++++++++++++++
+ 7 files changed, 410 insertions(+), 11 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
+index fe07afaaa..c0bbbe165 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
+@@ -997,6 +997,54 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_mma_auto(
+     return pipeline;
+ }
+ 
++// cpg: the few-row q8_0 kernel with SCALE + silu in its store; same tiling (nsg, nt) as the plain kernel would get
++ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_mma_post(ggml_metal_library_t lib, const ggml_tensor * op, bool verify) {
++    GGML_ASSERT(op->src[0]->type == GGML_TYPE_Q8_0 && op->src[1]->type == GGML_TYPE_F32);
++
++    ggml_metal_mma_tiling tiling = ggml_metal_op_mul_mat_mma_tiling(op);
++    GGML_ASSERT(tiling.rt == 1);
++
++    // the simdgroup count the plain kernel ends up with on this device (it fixes the order of the sum)
++    const ggml_metal_pipeline_with_params plain = ggml_metal_library_get_pipeline_mul_mv_mma_auto(lib, op, false);
++
++    const int nsg  = plain.nsg;
++    const int nt   = tiling.nt;
++    const int ne00 = op->src[0]->ne[0];
++
++    char base[256];
++    char name[256];
++
++    snprintf(base, 256, "kernel_mul_mv_mma_q8_0_f32_nt%d_rt1_post", nt);
++    snprintf(name, 256, "%s_nsg=%d_ne00=%d%s", base, nsg, ne00, verify ? "_verify=1" : "");
++
++    ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
++    if (!res.pipeline) {
++        ggml_metal_cv_t cv = ggml_metal_cv_init();
++
++        ggml_metal_cv_set_int32(cv, ne00,  FC_MUL_MV_MMA + 4);
++        ggml_metal_cv_set_int16(cv, nsg,   FC_MUL_MV_MMA + 0);
++        ggml_metal_cv_set_int16(cv, 1,     FC_MUL_MV_MMA + 1);
++        ggml_metal_cv_set_int16(cv, 1,     FC_MUL_MV_MMA + 2);
++        ggml_metal_cv_set_int16(cv, 1,     FC_MUL_MV_MMA + 3);
++        ggml_metal_cv_set_bool (cv, false, FC_MUL_MV_MMA + 5);
++        if (verify) {
++            ggml_metal_cv_set_bool(cv, true, FC_MUL_MV_MMA + 6);
++        }
++
++        res = ggml_metal_library_compile_pipeline(lib, base, name, cv);
++
++        ggml_metal_cv_free(cv);
++    }
++
++    res.nsg  = nsg;
++    res.smem = ggml_metal_mul_mv_mma_smem(nsg, nt, 1);
++
++    res.nr0 = GGML_METAL_MMA_TILE*nt;
++    res.nr1 = GGML_METAL_MMA_TILE;
++
++    return res;
++}
++
+ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_mma(ggml_metal_library_t lib, const ggml_tensor * op, int nsg, int nt, int rt, bool add) {
+     char base[256];
+     char name[256];
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.h b/ggml/src/ggml-metal/ggml-metal-device.h
+index 357c47eae..406a07f4a 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.h
++++ b/ggml/src/ggml-metal/ggml-metal-device.h
+@@ -147,6 +147,7 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv            (ggml_metal_library_t lib, const struct ggml_tensor * op);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_mode       (ggml_metal_library_t lib, const struct ggml_tensor * op, int mode);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_post      (ggml_metal_library_t lib, const struct ggml_tensor * op, bool verify); // M1 fork
++struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_mma_post  (ggml_metal_library_t lib, const struct ggml_tensor * op, bool verify); // cpg
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id_map0    (ggml_metal_library_t lib, int ne02, int ne20);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id_zero    (ggml_metal_library_t lib);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id         (ggml_metal_library_t lib, const struct ggml_tensor * op);
+diff --git a/ggml/src/ggml-metal/ggml-metal-fusion.cpp b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
+index 6431ed2ed..c8f9c751e 100644
+--- a/ggml/src/ggml-metal/ggml-metal-fusion.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
+@@ -1251,13 +1251,30 @@ static bool ggml_metal_fusion_check_mul_mv_post(
+     }
+ 
+     // one token: the plain path is the mat-vec kernel
+-    if (x->ne[1] != 1 || x->ne[2] != 1 || x->ne[3] != 1 || w->ne[2] != 1 || w->ne[3] != 1) {
++    // cpg: 2..8 tokens: the plain path is the few-row MMA kernel (q8_0, one 8-token tile), which gets the same store.
++    // GGML_METAL_GATE_FOLD_ROWS_OFF=1 keeps the merge for one token only (read once).
++    if (x->ne[2] != 1 || x->ne[3] != 1 || w->ne[2] != 1 || w->ne[3] != 1) {
+         return false;
+     }
++    if (x->ne[1] != 1) {
++        static const bool rows_off = getenv("GGML_METAL_GATE_FOLD_ROWS_OFF") != nullptr;
++        if (rows_off) {
++            return false;
++        }
++        if (x->ne[1] < 2 || x->ne[1] > 8 || !ggml_metal_op_mul_mat_use_mma(mm) ||
++            ggml_metal_mul_mv_mma_rt(mm) != 1 || ggml_metal_mul_mv_mma_kind(w->type, 1) != GGML_METAL_MMA_KIND_BLK) {
++            return false;
++        }
++        // the view takes the leading rows of every token: same token stride, the silu output is dense
++        if (view->ne[1] != scale->ne[1] || view->ne[2] != 1 || view->ne[3] != 1 || view->nb[1] != scale->nb[1] ||
++            scale->ne[2] != 1 || scale->ne[3] != 1) {
++            return false;
++        }
++    }
+     if (!w->data || !x->data || !scale->data || !silu->data) {
+         return false;
+     }
+-    if (!ggml_is_contiguous(scale) || !ggml_is_contiguous(view) || !ggml_is_contiguous(silu)) {
++    if (!ggml_is_contiguous(scale) || (x->ne[1] == 1 && !ggml_is_contiguous(view)) || !ggml_is_contiguous(silu)) {
+         return false;
+     }
+     if (ggml_nelements(scale) >= 32768) {
+diff --git a/ggml/src/ggml-metal/ggml-metal-impl.h b/ggml/src/ggml-metal/ggml-metal-impl.h
+index 5d86edb92..31366a69f 100644
+--- a/ggml/src/ggml-metal/ggml-metal-impl.h
++++ b/ggml/src/ggml-metal/ggml-metal-impl.h
+@@ -1351,6 +1351,9 @@ typedef struct {
+ // keeps the chunk's top_k candidates (index, key). Step 2: one threadgroup selects from the 32*top_k candidates.
+ #define GGML_METAL_TOP_K_TWO_NW          32                                // chunks = warps of the 1024-thread kernel
+ #define GGML_METAL_TOP_K_TWO_NSCR(k)     (2*GGML_METAL_TOP_K_TWO_NW*(k) + GGML_METAL_TOP_K_TWO_NW) // uint32: candidates, then one overflow flag per chunk
++#define GGML_METAL_TOP_K_TWO_ROWS_MAX    8                                 // cpg: most rows that can take the two steps
++#define GGML_METAL_TOP_K_TWO_ROWS_DEF    4                                 // cpg: rows that take them by default
++#define GGML_METAL_TOP_K_TWO_ROWS_MIN_COLS 131072                          // cpg: 2+ rows take them only from this width
+ #define GGML_METAL_TOP_K_TWO_NWORK       (1024 + 1024 + 32 + 32)           // threadgroup scratch of step 1 in uint32
+ 
+ // widths at or above this use the threadgroup FWHT kernel, one row per threadgroup
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 2cec3864f..2ebc183e4 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -3201,12 +3201,25 @@ static int ggml_metal_op_try_fusion(ggml_metal_op_t ctx, int idx, ggml_metal_fus
+     return n;
+ }
+ 
+-static int ggml_metal_op_mul_mat_mma(ggml_metal_op_t ctx, int idx) {
++static int ggml_metal_op_mul_mat_mma_post(ggml_metal_op_t ctx, int idx, int n_fuse);
++
++static int ggml_metal_op_mul_mat_mma(ggml_metal_op_t ctx, int idx, bool plain = false) {
+     ggml_tensor * op = ctx->node(idx);
+ 
+     ggml_metal_library_t lib = ctx->lib;
+     ggml_metal_encoder_t enc = ctx->enc;
+ 
++    // cpg: MUL_MAT + SCALE + silu of a 2..8 token pass in one kernel (see ggml_metal_fusion_check_mul_mv_post)
++    if (!plain) {
++        const int n_post = ggml_metal_op_try_fusion(ctx, idx, GGML_METAL_FUSION_MUL_MV_POST);
++        if (n_post > 1) {
++            const int n = ggml_metal_op_mul_mat_mma_post(ctx, idx, n_post);
++            if (n > 1) {
++                return n;
++            }
++        }
++    }
++
+     GGML_TENSOR_LOCALS( int32_t, ne0, op->src[0], ne);
+     GGML_TENSOR_LOCALS(uint64_t, nb0, op->src[0], nb);
+     GGML_TENSOR_LOCALS( int32_t, ne1, op->src[1], ne);
+@@ -3266,6 +3279,108 @@ static int ggml_metal_op_mul_mat_mma(ggml_metal_op_t ctx, int idx) {
+     return n_fuse;
+ }
+ 
++// cpg: self-check switch of the 2..8 token gate fold, read once (the 1-token switch turns it on as well)
++static bool ggml_metal_op_mul_mma_post_verify() {
++    static const bool verify = getenv("GGML_METAL_GATE_FOLD_ROWS_VERIFY") != nullptr || getenv("GGML_METAL_GATE_DOWN_FOLD_VERIFY") != nullptr;
++    return verify;
++}
++
++// cpg: few-row q8_0 MMA kernel that also applies SCALE and writes silu of the leading rows of every token.
++// returns 1 without encoding anything if the kernel cannot run with the simdgroup count of the plain kernel
++static int ggml_metal_op_mul_mat_mma_post(ggml_metal_op_t ctx, int idx, int n_fuse) {
++    GGML_ASSERT(n_fuse == 3);
++
++    ggml_tensor * op    = ctx->node(idx);
++    ggml_tensor * scale = ctx->node(idx + 1);
++    ggml_tensor * silu  = ctx->node(idx + 2);
++
++    GGML_ASSERT(scale->op == GGML_OP_SCALE && silu->op == GGML_OP_UNARY);
++
++    ggml_metal_library_t lib = ctx->lib;
++    ggml_metal_encoder_t enc = ctx->enc;
++
++    const bool verify = ggml_metal_op_mul_mma_post_verify();
++
++    auto pipeline = ggml_metal_library_get_pipeline_mul_mv_mma_post(lib, op, verify);
++    if (ggml_metal_pipeline_max_theads_per_threadgroup(pipeline) < pipeline.nsg*32) {
++        return 1;
++    }
++
++    if (verify) {
++        static std::atomic<bool> said(false);
++        if (!said.exchange(true)) {
++            GGML_LOG_WARN("%s: gate fold rows self-check is running (the few-row merge fired)\n", __func__);
++        }
++
++        // self-check: the plain path writes the real outputs first (the MMA kernel, then SCALE and silu as the build
++        // would run them without this merge), then the new kernel compares bit by bit
++        GGML_ASSERT(ggml_metal_op_mul_mat_mma(ctx, idx, true) == 1);
++        ggml_metal_op_concurrency_reset(ctx);
++        const int n = ggml_metal_op_unary(ctx, idx + 1);
++        if (n == 1) {
++            ggml_metal_op_concurrency_reset(ctx);
++            GGML_ASSERT(ggml_metal_op_unary(ctx, idx + 2) == 1);
++        } else {
++            GGML_ASSERT(n == 2);
++        }
++        ggml_metal_op_concurrency_reset(ctx);
++    }
++
++    GGML_TENSOR_LOCALS( int32_t, ne0, op->src[0], ne);
++    GGML_TENSOR_LOCALS(uint64_t, nb0, op->src[0], nb);
++    GGML_TENSOR_LOCALS( int32_t, ne1, op->src[1], ne);
++    GGML_TENSOR_LOCALS(uint64_t, nb1, op->src[1], nb);
++    GGML_TENSOR_LOCALS( int32_t, ne,  op,         ne);
++
++    ggml_metal_kargs_mul_mv_ext args = {
++        /*.ne00  =*/ ne00,
++        /*.ne01  =*/ ne01,
++        /*.ne02  =*/ ne02,
++        /*.nb00  =*/ nb00,
++        /*.nb01  =*/ nb01,
++        /*.nb02  =*/ nb02,
++        /*.nb03  =*/ nb03,
++        /*.ne10  =*/ ne10,
++        /*.ne11  =*/ ne11,
++        /*.ne12  =*/ ne12,
++        /*.nb10  =*/ nb10,
++        /*.nb11  =*/ nb11,
++        /*.nb12  =*/ nb12,
++        /*.nb13  =*/ nb13,
++        /*.ne0   =*/ ne0,
++        /*.ne1   =*/ ne1,
++        /*.r2    =*/ 1,
++        /*.r3    =*/ 1,
++    };
++
++    ggml_metal_kargs_mul_mv_post pargs = {
++        /*.scale  =*/ ggml_get_op_params_f32(scale, 0),
++        /*.bias   =*/ ggml_get_op_params_f32(scale, 1),
++        /*.n_post =*/ (int32_t) silu->ne[0],
++    };
++
++    ggml_metal_encoder_set_pipeline(enc, pipeline);
++    ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
++    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[0]), 1);
++    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[1]), 2);
++    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(scale),      3);
++    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(silu),       4);
++    ggml_metal_encoder_set_bytes   (enc, &pargs, sizeof(pargs), 5);
++
++    ggml_metal_encoder_set_threadgroup_memory_size(enc, pipeline.smem, 0);
++
++    const int rows0 = pipeline.nr0;
++    const int rows1 = pipeline.nr1;
++
++    ggml_metal_encoder_dispatch_threadgroups(enc, (ne01 + rows0 - 1)/rows0, (ne11 + rows1 - 1)/rows1, 1, 32, pipeline.nsg, 1);
++
++    if (verify) {
++        ggml_metal_op_concurrency_reset(ctx);
++    }
++
++    return n_fuse;
++}
++
+ // the generic mat-vec kernel, or its 2-row Q4_0 variant if nc
+ static int ggml_metal_op_mul_mat_mv_plain(ggml_metal_op_t ctx, int idx) {
+     ggml_tensor * op = ctx->node(idx);
+@@ -3457,7 +3572,8 @@ static int ggml_metal_op_mul_mat_mv_post(ggml_metal_op_t ctx, int idx, int n_fus
+ }
+ 
+ static int ggml_metal_op_mul_mat_mv(ggml_metal_op_t ctx, int idx) {
+-    const int n_fuse = ggml_metal_op_try_fusion(ctx, idx, GGML_METAL_FUSION_MUL_MV_POST);
++    // cpg: the mat-vec merge is for one token; the few-row form of the merge belongs to the MMA path only
++    const int n_fuse = ctx->node(idx)->src[1]->ne[1] == 1 ? ggml_metal_op_try_fusion(ctx, idx, GGML_METAL_FUSION_MUL_MV_POST) : 1;
+     if (n_fuse > 1) {
+         return ggml_metal_op_mul_mat_mv_post(ctx, idx, n_fuse);
+     }
+@@ -7241,9 +7357,30 @@ static bool ggml_metal_op_top_k_use_two(const ggml_tensor * op) {
+ 
+     const ggml_tensor * src = op->src[0];
+ 
++    // M1 fork (cpg): 2..4 rows (a draft check pass of 1 + 3 tokens) take the two steps as well, one set of chunks
++    // per row. GGML_METAL_TOP_K_ROWS_OFF=1 keeps the two steps for a lone row only. GGML_METAL_TOP_K_ROWS_MAX=N
++    // (1..8) sets the limit; the default is 4 because the scratch of more rows can exceed what the start-up
++    // plan gave the node (512 rows of 512 indices), which would force a new memory plan. Both are read once.
++    // GGML_METAL_TOP_K_ROWS_MIN_COLS=N: 2 or more rows take the two steps only from N score columns (default
++    // 131072, about 512k tokens of context). On the M1 (8 GPU cores) 4 rows were slower with the two steps at
++    // 65536 columns and faster from 196608. A lone row is not affected. Read once.
++    static const int64_t rows_max = []() -> int64_t {
++        if (getenv("GGML_METAL_TOP_K_ROWS_OFF") != nullptr) {
++            return 1;
++        }
++        const char * e = getenv("GGML_METAL_TOP_K_ROWS_MAX");
++        const int n = e ? atoi(e) : GGML_METAL_TOP_K_TWO_ROWS_DEF;
++        return std::max(1, std::min(n, GGML_METAL_TOP_K_TWO_ROWS_MAX));
++    }();
++    static const int64_t rows_min_cols = []() -> int64_t {
++        const char * e = getenv("GGML_METAL_TOP_K_ROWS_MIN_COLS");
++        return e ? std::max<int64_t>(0, atoll(e)) : GGML_METAL_TOP_K_TWO_ROWS_MIN_COLS;
++    }();
++
+     return ggml_metal_op_top_k_use_radix(op) &&
+         src->type == GGML_TYPE_F32 && op->type == GGML_TYPE_I32 &&
+-        src->ne[1] == 1 && src->ne[2] == 1 && src->ne[3] == 1 &&
++        src->ne[1] >= 1 && src->ne[1] <= rows_max && src->ne[2] == 1 && src->ne[3] == 1 &&
++        (src->ne[1] == 1 || src->ne[0] >= rows_min_cols) &&
+         op->ne[0] >= 1 && op->ne[0] <= 8192 &&
+         src->ne[0] >= 32768 && src->ne[0] <= (1 << 30) &&
+         src->ne[0] >= 2*GGML_METAL_TOP_K_TWO_NW*op->ne[0]; // every chunk holds at least 2*top_k columns
+@@ -7271,7 +7408,7 @@ size_t ggml_metal_op_top_k_extra(const ggml_tensor * op) {
+     size_t total = ggml_metal_op_top_k_base_bytes(op);
+ 
+     if (ggml_metal_op_top_k_use_two(op)) {
+-        total = GGML_PAD(total, 16) + GGML_PAD(GGML_METAL_TOP_K_TWO_NSCR(op->ne[0])*sizeof(uint32_t), 16);
++        total = GGML_PAD(total, 16) + GGML_PAD(op->src[0]->ne[1]*GGML_METAL_TOP_K_TWO_NSCR(op->ne[0])*sizeof(uint32_t), 16);
+         if (ggml_metal_op_top_k_two_verify()) {
+             total += GGML_PAD(ggml_nbytes(op), 16);
+         }
+@@ -7326,7 +7463,7 @@ static void ggml_metal_op_top_k_two(ggml_metal_op_t ctx, int idx) {
+         ggml_metal_op_concurrency_reset(ctx);
+ 
+         bid_out = bid_scr;
+-        bid_out.offs += GGML_PAD(GGML_METAL_TOP_K_TWO_NSCR(op->ne[0])*sizeof(uint32_t), 16);
++        bid_out.offs += GGML_PAD(ne01*GGML_METAL_TOP_K_TWO_NSCR(op->ne[0])*sizeof(uint32_t), 16);
+     }
+ 
+     const size_t smem_histo = GGML_PAD(256*sizeof(uint32_t), 16);
+@@ -7340,7 +7477,7 @@ static void ggml_metal_op_top_k_two(ggml_metal_op_t ctx, int idx) {
+     ggml_metal_encoder_set_threadgroup_memory_size(enc, smem_histo, 0);
+     ggml_metal_encoder_set_threadgroup_memory_size(enc, GGML_PAD(GGML_METAL_TOP_K_TWO_NWORK*sizeof(uint32_t), 16), 1);
+     ggml_metal_encoder_set_threadgroup_memory_size(enc, GGML_PAD(4*sizeof(uint32_t), 16), 2);
+-    ggml_metal_encoder_dispatch_threadgroups(enc, GGML_METAL_TOP_K_TWO_NW, 1, 1, 1024, 1, 1);
++    ggml_metal_encoder_dispatch_threadgroups(enc, GGML_METAL_TOP_K_TWO_NW, ne01, 1, 1024, 1, 1);
+ 
+     // step 2 reads what step 1 wrote
+     ggml_metal_op_concurrency_reset(ctx);
+@@ -7353,7 +7490,7 @@ static void ggml_metal_op_top_k_two(ggml_metal_op_t ctx, int idx) {
+     ggml_metal_encoder_set_threadgroup_memory_size(enc, smem_histo, 0);
+     ggml_metal_encoder_set_threadgroup_memory_size(enc, smem_one,   1);
+     ggml_metal_encoder_set_threadgroup_memory_size(enc, smem_one,   2);
+-    ggml_metal_encoder_dispatch_threadgroups(enc, 1, 1, 1, 1024, 1, 1);
++    ggml_metal_encoder_dispatch_threadgroups(enc, ne01, 1, 1, 1024, 1, 1);
+ 
+     if (verify) {
+         ggml_metal_op_concurrency_reset(ctx);
+diff --git a/ggml/src/ggml-metal/kernels/argsort.metal b/ggml/src/ggml-metal/kernels/argsort.metal
+index e254c524d..2960bf105 100644
+--- a/ggml/src/ggml-metal/kernels/argsort.metal
++++ b/ggml/src/ggml-metal/kernels/argsort.metal
+@@ -506,6 +506,10 @@ kernel void kernel_top_k_two_chunk(
+     const uint tid   = tpitg.x;
+     const uint ntg_x = ntg.x; // 1024
+ 
++    // cpg: row tgpig.y of the scores has its own candidates and flags (row 0: the offsets are 0)
++    src0 = (device const float *) ((device const char *) src0 + args.nb01*tgpig.y);
++    scr += GGML_METAL_TOP_K_TWO_NSCR(top_k)*tgpig.y;
++
+     const uint C    = (ncols + GGML_METAL_TOP_K_TWO_NW - 1)/GGML_METAL_TOP_K_TWO_NW;
+     const uint wlo  = MIN(g*C, ncols);
+     const uint whi  = MIN(wlo + C, ncols);
+@@ -642,6 +646,11 @@ kernel void kernel_top_k_two_final(
+     const uint wg    = tid >> 5u;
+     const uint nslot = GGML_METAL_TOP_K_TWO_NW*top_k;
+ 
++    // cpg: row tgpig.x (the row index the single-threadgroup selection uses) has its own candidates and result
++    scr += GGML_METAL_TOP_K_TWO_NSCR(top_k)*tgpig.x;
++    device int32_t * dst_all = dst;
++    dst += top_k*tgpig.x;
++
+     // did any chunk overflow?
+     if (tid < 32) {
+         const uint any = simd_sum(scr[2*nslot + tid]);
+@@ -766,7 +775,7 @@ kernel void kernel_top_k_two_final(
+         }
+     }
+ 
+-    ggml_top_k_radix_row(args, src0, dst, histo, sh_bucket, sh_above, tgpig, tpitg, ntg);
++    ggml_top_k_radix_row(args, src0, dst_all, histo, sh_bucket, sh_above, tgpig, tpitg, ntg);
+ }
+ 
+ // self-check (GGML_METAL_TOP_K_TWO_VERIFY): dst holds the single-threadgroup result and ref the two-step one.
+@@ -777,7 +786,7 @@ kernel void kernel_top_k_two_cmp(
+         device const int32_t * ref,
+         ushort tiitg[[thread_index_in_threadgroup]],
+         ushort3 ntg[[threads_per_threadgroup]]) {
+-    const int n = args.top_k;
++    const int n = args.top_k*args.ne01; // cpg: every row
+ 
+     uint bad = 0;
+     for (int i = tiitg; i < n; i += ntg.x) {
+diff --git a/ggml/src/ggml-metal/kernels/mul_mv_mma.metal b/ggml/src/ggml-metal/kernels/mul_mv_mma.metal
+index 287834e3e..ddd8b7e79 100644
+--- a/ggml/src/ggml-metal/kernels/mul_mv_mma.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mv_mma.metal
+@@ -314,6 +314,190 @@ template [[host_name("kernel_mul_mv_mma_q8_0_f32_nt1_rt1")]] kernel mul_mv_mma_t
+ template [[host_name("kernel_mul_mv_mma_q8_0_f32_nt2_rt1")]] kernel mul_mv_mma_t kernel_mul_mv_mma_blk<2, 1, mul_mv_mma_q8_0>;
+ template [[host_name("kernel_mul_mv_mma_q8_0_f32_nt4_rt1")]] kernel mul_mv_mma_t kernel_mul_mv_mma_blk<4, 1, mul_mv_mma_q8_0>;
+ 
++// cpg: the few-row q8_0 kernel with SCALE + silu in its store (the gate of qwen4exp at 2..8 tokens).
++// The body is a copy of kernel_mul_mv_mma_blk, statement for statement: keep them the same.
++constant bool FC_mul_mv_mma_post_verify_ [[function_constant(FC_MUL_MV_MMA + 6)]];
++constant bool FC_mul_mv_mma_post_verify = is_function_constant_defined(FC_mul_mv_mma_post_verify_) ? FC_mul_mv_mma_post_verify_ : false;
++
++// cpg: mul_mv_mma_store (same reduction, same order) with SCALE and silu in the store: dst = scale*sum + bias for every
++// row, dst2 = silu of it for the first n_post rows of each token (dst2 is n_post wide). The float4 expressions are those of
++// kernel_unary_impl<float4> / kernel_scale_silu_f32_4 on four copies of sum, lane 0 is kept. One src1 batch only (i1m = 0).
++template<short NT, short RT>
++inline void mul_mv_mma_store_post(
++        thread float (&acc)[RT][NT][2],
++        constant ggml_metal_kargs_mul_mv_ext & args,
++        constant ggml_metal_kargs_mul_mv_post & pargs,
++        device char * dst,
++        device char * dst2,
++        threadgroup char * shmem,
++        thread const mul_mv_mma_tile & tile, ushort tiisg, ushort sgitg) {
++    const short NSG = FC_mul_mv_mma_nsg;
++
++    threadgroup float * red = (threadgroup float *) shmem;
++
++    FOR_UNROLL (short rt = 0; rt < RT; ++rt) {
++        FOR_UNROLL (short t = 0; t < NT; ++t) {
++            red[((sgitg*RT + rt)*NT + t)*64 + 2*tiisg + 0] = acc[rt][t][0];
++            red[((sgitg*RT + rt)*NT + t)*64 + 2*tiisg + 1] = acc[rt][t][1];
++        }
++    }
++
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++
++    device float * dst_f32  = (device float *) dst;
++    device float * dst2_f32 = (device float *) dst2;
++
++    for (short idx = sgitg*32 + tiisg; idx < RT*NT*64; idx += NSG*32) {
++        float sum = 0.0f;
++        for (short sg = 0; sg < NSG; ++sg) {
++            sum += red[sg*(RT*NT*64) + idx];
++        }
++
++        const short rt = idx/(NT*64);
++        const short t  = (idx/64) % NT;
++        const short l  = (idx % 64)/2;
++        const short e  = idx % 2;
++
++        const int r0 = tile.i01 + 8*t  + mul_mv_mma_lane_fm(l);
++        const int r1 = tile.i11 + 8*rt + mul_mv_mma_lane_fn(l) + e;
++
++        if (r0 < args.ne01 && r1 < args.ne11) {
++            const uint64_t i  = (uint64_t) r1*args.ne0 + r0;
++            const uint64_t i2 = (uint64_t) r1*pargs.n_post + r0;
++
++            const float4 x4 = float4(sum);
++            const float4 v4 = pargs.scale * x4 + pargs.bias;
++            const float4 s4 = v4 / (1 + exp(-v4));
++
++            if (FC_mul_mv_mma_post_verify) {
++                // self-check: dst and dst2 already hold the results of the plain path; NaN on any difference
++                if (as_type<uint>(dst_f32[i]) != as_type<uint>(v4[0])) {
++                    dst_f32[i] = as_type<float>(0x7fc00000u);
++                }
++                if (r0 < pargs.n_post && as_type<uint>(dst2_f32[i2]) != as_type<uint>(s4[0])) {
++                    dst2_f32[i2] = as_type<float>(0x7fc00000u);
++                }
++            } else {
++                dst_f32[i] = v4[0];
++                if (r0 < pargs.n_post) {
++                    dst2_f32[i2] = s4[0];
++                }
++            }
++        }
++    }
++}
++
++template<short NT, short RT, typename Q>
++kernel void kernel_mul_mv_mma_blk_post(
++        constant ggml_metal_kargs_mul_mv_ext & args,
++        device const char * src0,
++        device const char * src1,
++        device       char * dst,
++        device       char * dst2,
++        constant ggml_metal_kargs_mul_mv_post & pargs,
++        threadgroup  char * shmem [[threadgroup(0)]],
++        uint3  tgpig[[threadgroup_position_in_grid]],
++        ushort tiisg[[thread_index_in_simdgroup]],
++        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
++    const short NSG = FC_mul_mv_mma_nsg;
++
++    const mul_mv_mma_tile tile = mul_mv_mma_tile_init<NT, RT>(args, tgpig, tiisg);
++
++    device const ushort * x[NT];
++    FOR_UNROLL (short t = 0; t < NT; ++t) {
++        x[t] = (device const ushort *) mul_mv_mma_src0_row(tile, args, src0, t) + Q::a_off(tile.fn);
++    }
++
++    device const float2 * y[RT][2];
++    FOR_UNROLL (short rt = 0; rt < RT; ++rt) {
++        FOR_UNROLL (short e = 0; e < 2; ++e) {
++            y[rt][e] = (device const float2 *) (mul_mv_mma_src1_row(tile, args, src1, rt, e) + Q::b_off(tile.fm));
++        }
++    }
++
++    float acc[RT][NT][2] = {};
++
++    const int nb = FC_mul_mv_mma_ne00/Q::qk;
++
++    // a block is d, then the quants
++    constexpr short us_blk = sizeof(typename Q::block)/2;
++
++    typename Q::quants q[NT];
++    float  d[NT];
++    float2 b0[RT][2];
++    float2 b1[RT][2];
++
++    const int ib0 = min((int) sgitg, nb - 1);
++    load_mma_blk_a<Q, NT>(x, ib0*us_blk, tile.fn, q, d);
++    load_mma_blk_b<Q, RT>(y, ib0, b0, b1);
++
++    for (int ib = sgitg; ib < nb; ib += NSG) {
++        typename Q::quants qc[NT];
++        float  dc[NT];
++        float2 b0c[RT][2];
++        float2 b1c[RT][2];
++
++        FOR_UNROLL (short t = 0; t < NT; ++t) {
++            qc[t] = Q::prep(q[t]);
++            dc[t] = d[t];
++        }
++        FOR_UNROLL (short rt = 0; rt < RT; ++rt) {
++            FOR_UNROLL (short e = 0; e < 2; ++e) {
++                b0c[rt][e] = b0[rt][e];
++                b1c[rt][e] = Q::prep_b1(b1[rt][e]);
++            }
++        }
++
++        const int ibn = min(ib + NSG, nb - 1);
++        load_mma_blk_a<Q, NT>(x, ibn*us_blk, tile.fn, q, d);
++        load_mma_blk_b<Q, RT>(y, ibn, b0, b1);
++
++        simdgroup_float8x8 mp[RT][NT];
++        FOR_UNROLL (short rt = 0; rt < RT; ++rt) {
++            FOR_UNROLL (short t = 0; t < NT; ++t) {
++                mp[rt][t] = make_filled_simdgroup_matrix<float, 8>(0.0f);
++            }
++        }
++
++        FOR_UNROLL (short s = 0; s < 4; ++s) {
++            simdgroup_float8x8 mb[RT];
++            FOR_UNROLL (short rt = 0; rt < RT; ++rt) {
++                const float2 v0 = Q::b1_step(s) ? b1c[rt][0] : b0c[rt][0];
++                const float2 v1 = Q::b1_step(s) ? b1c[rt][1] : b0c[rt][1];
++                mb[rt].thread_elements()[0] = Q::y_step(s) ? v0.y : v0.x;
++                mb[rt].thread_elements()[1] = Q::y_step(s) ? v1.y : v1.x;
++            }
++
++            FOR_UNROLL (short t = 0; t < NT; ++t) {
++                const half2 h = Q::frag(qc[t], s);
++
++                simdgroup_half8x8 ma;
++                ma.thread_elements()[0] = h.x;
++                ma.thread_elements()[1] = h.y;
++
++                FOR_UNROLL (short rt = 0; rt < RT; ++rt) {
++                    simdgroup_multiply_accumulate(mp[rt][t], ma, mb[rt], mp[rt][t]);
++                }
++            }
++        }
++
++        FOR_UNROLL (short t = 0; t < NT; ++t) {
++            FOR_UNROLL (short rt = 0; rt < RT; ++rt) {
++                acc[rt][t][0] = fma(dc[t], mp[rt][t].thread_elements()[0], acc[rt][t][0]);
++                acc[rt][t][1] = fma(dc[t], mp[rt][t].thread_elements()[1], acc[rt][t][1]);
++            }
++        }
++    }
++
++    mul_mv_mma_store_post<NT, RT>(acc, args, pargs, dst, dst2, shmem, tile, tiisg, sgitg);
++}
++
++typedef decltype(kernel_mul_mv_mma_blk_post<4, 1, mul_mv_mma_q8_0>) mul_mv_mma_post_t;
++
++template [[host_name("kernel_mul_mv_mma_q8_0_f32_nt1_rt1_post")]] kernel mul_mv_mma_post_t kernel_mul_mv_mma_blk_post<1, 1, mul_mv_mma_q8_0>;
++template [[host_name("kernel_mul_mv_mma_q8_0_f32_nt2_rt1_post")]] kernel mul_mv_mma_post_t kernel_mul_mv_mma_blk_post<2, 1, mul_mv_mma_q8_0>;
++template [[host_name("kernel_mul_mv_mma_q8_0_f32_nt4_rt1_post")]] kernel mul_mv_mma_post_t kernel_mul_mv_mma_blk_post<4, 1, mul_mv_mma_q8_0>;
++
+ // q5_K scale and min of sub-block j from the 12 packed bytes, held as 3 words
+ inline float2 mul_mv_mma_q5_K_scale_min(thread const uint * w, short j) {
+     if (j < 4) {

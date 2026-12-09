@@ -1,0 +1,29 @@
+From 4350db522937a1714207e5aa7606f2d05461b7ab Mon Sep 17 00:00:00 2001
+From: CadenGithubB <136710591+CadenGithubB@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 18:58:49 -0500
+Subject: [PATCH 21/23] tests : top-k edge case width
+
+Port to llama.cpp tag b12973 (the version Ollama v0.40.21 pins). The numbers
+below were measured with the same change on the 2ed8d09-based build.
+
+Adjusts one top-k edge case for the 65536-column limit (tests-topk-edge).
+Tests only, no runtime effect.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ tests/test-backend-ops.cpp | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/tests/test-backend-ops.cpp b/tests/test-backend-ops.cpp
+index 9229cb4c0..bce4c564f 100644
+--- a/tests/test-backend-ops.cpp
++++ b/tests/test-backend-ops.cpp
+@@ -14373,7 +14373,7 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+ 
+     // cpg: two-step top-k of 1..8 wide rows (9 rows keep the single-threadgroup kernel), with and without ties
+     for (int64_t nr : {1, 2, 3, 4, 5, 8, 9}) {
+-        for (int64_t n : {65600, 65601, 262400}) {
++        for (int64_t n : {65535, 65536, 65600, 65601, 262400}) {
+             for (int k : {33, 512}) {
+                 test_cases.emplace_back(new test_top_k(GGML_TYPE_F32, {n, nr, 1, 1}, k));
+                 test_cases.emplace_back(new test_top_k(GGML_TYPE_F32, {n, nr, 1, 1}, k, true));

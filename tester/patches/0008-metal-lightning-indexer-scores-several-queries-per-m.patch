@@ -1,0 +1,171 @@
+From d806b069405c53fcc96bcb07885120bebe538294 Mon Sep 17 00:00:00 2001
+From: CadenGithubB <136710591+CadenGithubB@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 18:58:45 -0500
+Subject: [PATCH 08/23] metal : lightning indexer scores several queries per
+ multiply round
+
+Port to llama.cpp tag b12973 (the version Ollama v0.40.21 pins). The numbers
+below were measured with the same change on the 2ed8d09-based build.
+
+A multiply round of the indexer is an 8 x 8 simdgroup product; with 4 indexer
+heads upstream fills 4 rows and leaves 4 zero. The rows now hold the heads of
+8/nh queries, so one round scores two queries for Qwen 4. Affects prompt
+reading only (single-token decode has one query).
+
+Measured on the M1 Max, prompt reading, same binary on/off, 2026-12-07
+(results/improvements/13-indexer-pack.md): 262144 depth 2.183 -> 2.035 ms/token (-6.8%),
+1M depth 3.545 -> 3.096 ms (-12.7%), faster in every round.
+
+Identity: read fingerprints equal upstream's; indexer tests 132/132 on the M1
+under the bitwise self-check.
+
+Off switch: GGML_METAL_INDEXER_PACK_OFF.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ ggml/src/ggml-metal/ggml-metal-device.cpp |  7 +-
+ ggml/src/ggml-metal/kernels/fa_aux.metal  | 99 +++++++++++++++++++++++
+ 2 files changed, 105 insertions(+), 1 deletion(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
+index a5872f6a6..27541aa15 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
+@@ -536,7 +536,11 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_lightning_indexe
+     // M1 fork: a simdgroup whose 8 keys are evenly spaced rows loads them straight from the rows (no staging)
+     static const bool direct = getenv("GGML_METAL_INDEXER_DIRECT_OFF") == nullptr;
+ 
+-    snprintf(name, 256, "kernel_lightning_indexer_f16_nh=%d_gather=1_direct=%d", nh, direct ? 1 : 0);
++    // M1 fork: with at most 4 heads the 8 head rows of a multiply round hold several queries (kernel: pack)
++    static const bool pack_off = getenv("GGML_METAL_INDEXER_PACK_OFF") != nullptr;
++    const bool pack = !pack_off && nh >= 1 && nh <= OP_LIGHTNING_INDEXER_NHPTG/2 && OP_LIGHTNING_INDEXER_NHPTG % nh == 0;
++
++    snprintf(name, 256, "kernel_lightning_indexer_f16_nh=%d_gather=1_direct=%d_pack=%d", nh, direct ? 1 : 0, pack ? 1 : 0);
+ 
+     ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
+     if (!res.pipeline) {
+@@ -545,6 +549,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_lightning_indexe
+         ggml_metal_cv_set_int16(cv, nh, FC_LIGHTNING_INDEXER + 0);
+         ggml_metal_cv_set_bool (cv, true, FC_LIGHTNING_INDEXER + 1);
+         ggml_metal_cv_set_bool (cv, direct, FC_LIGHTNING_INDEXER + 3);
++        ggml_metal_cv_set_bool (cv, pack,   FC_LIGHTNING_INDEXER + 4);
+ 
+         res = ggml_metal_library_compile_pipeline(lib, "kernel_lightning_indexer_f16", name, cv);
+ 
+diff --git a/ggml/src/ggml-metal/kernels/fa_aux.metal b/ggml/src/ggml-metal/kernels/fa_aux.metal
+index 4448cbd7e..6be640945 100644
+--- a/ggml/src/ggml-metal/kernels/fa_aux.metal
++++ b/ggml/src/ggml-metal/kernels/fa_aux.metal
+@@ -655,6 +655,13 @@ constant bool  FC_lightning_indexer_gather [[function_constant(FC_LIGHTNING_INDE
+ // from those rows; the halves are the ones the staging would have copied, so the scores are the same bits.
+ constant bool  FC_lightning_indexer_direct_ [[function_constant(FC_LIGHTNING_INDEXER + 3)]];
+ constant bool  FC_lightning_indexer_direct = is_function_constant_defined(FC_lightning_indexer_direct_) ? FC_lightning_indexer_direct_ : false;
++// M1 fork: gather form only, NH <= NHPTG/2 and NHPTG % NH == 0. A multiply round has NHPTG head rows; upstream fills
++// NH of them with one query's heads and the rest with zeros. Here the rows hold the heads of NHPTG/NH queries, so one
++// round scores that many queries. Each product element depends only on its own head row and key column, and each
++// query's score is accumulated over the NHPTG rows with weights that are zero outside its own rows, as upstream's are
++// outside the NH heads.
++constant bool  FC_lightning_indexer_pack_ [[function_constant(FC_LIGHTNING_INDEXER + 4)]];
++constant bool  FC_lightning_indexer_pack = is_function_constant_defined(FC_lightning_indexer_pack_) ? FC_lightning_indexer_pack_ : false;
+ 
+ template<
+     typename kd4x4_t,
+@@ -782,6 +789,98 @@ kernel void kernel_lightning_indexer(
+     const int i_batch_0 = tgpig.y*NBPTG;
+     const int n_batch   = min((int) NBPTG, args.n_batch - i_batch_0);
+ 
++    if (FC_lightning_indexer_gather && FC_lightning_indexer_pack) {
++        const short NQR = NHPTG/NH; // queries per round
++
++        // head weights per query: zero outside the query's own NH rows
++        threadgroup float swq[NHPTG*NHPTG];
++
++        for (short ib = 0; ib < n_batch; ib += NQR) {
++            // stage the Q tile [DK, NHPTG]: row iq*NH + ih is head ih of query ib + iq, rows of missing queries are zero
++            for (short i = tiitg; i < NHPTG*DK4; i += NTG) {
++                const short ir = i/DK4;
++                const short i4 = i%DK4;
++                const short iq = ir/NH;
++                const short ih = ir%NH;
++
++                if (ib + iq < n_batch) {
++                    device const char * pq = q + (i_batch_0 + ib + iq)*args.nbq2 + i_stream*args.nbq3;
++
++                    device const float4 * q4 = (device const float4 *) (pq + ih*args.nbq1);
++
++                    sq4[ir*DK4 + i4] = half4(q4[i4]);
++                } else {
++                    sq4[ir*DK4 + i4] = half4(0.0h);
++                }
++            }
++
++            for (short i = tiitg; i < NQR*NHPTG; i += NTG) {
++                const short iq = i/NHPTG;
++                const short ir = i%NHPTG;
++
++                float v = 0.0f;
++                if (ir/NH == iq && ib + iq < n_batch) {
++                    device const char * pw = w + (i_batch_0 + ib + iq)*args.nbw1 + i_stream*args.nbw3;
++
++                    v = ((device const float *) pw)[ir%NH];
++                }
++
++                swq[i] = v;
++            }
++
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++
++            simdgroup_float8x8 mqk = make_filled_simdgroup_matrix<float, 8>(0.0f);
++
++            FOR_UNROLL (short i = 0; i < DK8; ++i) {
++                simdgroup_half8x8 mq;
++
++                simdgroup_load(mq, sq + 8*i, DK, 0, false);
++                simdgroup_multiply_accumulate(mqk, mq, mk[i], mqk);
++            }
++
++            threadgroup float * pqk = sqk + sgitg*NHPTG*NKPSG;
++
++            simdgroup_store(mqk, pqk, NKPSG, 0, false);
++            simdgroup_barrier(mem_flags::mem_threadgroup);
++
++            // one lane per key: for each query of the round, ReLU, apply the head weight and accumulate over the rows
++            // (same statements, in the same places relative to the barrier, as the upstream loop below)
++            float score[NHPTG];
++            for (short iq = 0; iq < NQR; ++iq) {
++                score[iq] = 0.0f;
++            }
++
++            if (tiisg < NKPSG) {
++                for (short iq = 0; iq < NQR; ++iq) {
++                    FOR_UNROLL (short ih = 0; ih < NHPTG; ++ih) {
++                        score[iq] += max(pqk[ih*NKPSG + tiisg], 0.0f)*swq[iq*NHPTG + ih];
++                    }
++                }
++            }
++
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++
++            if (tiisg < NKPSG) {
++                const int ik = i_kv + tiisg;
++                if (ik < args.n_kv) {
++                    for (short iq = 0; iq < NQR; ++iq) {
++                        if (ib + iq < n_batch) {
++                            const int i_batch = i_batch_0 + ib + iq;
++
++                            device const half  * pm = (device const half  *) (m   + i_batch*args.nbm1 + (i_stream % args.mask_ne3)*args.nbm3);
++                            device       float * pd = (device       float *) (dst + i_batch*args.nb1  + i_stream*args.nb3);
++
++                            pd[ik] = score[iq] + (float) pm[ik];
++                        }
++                    }
++                }
++            }
++        }
++
++        return;
++    }
++
+     for (short ib = 0; ib < n_batch; ++ib) {
+         const int i_batch = i_batch_0 + ib;
+ 

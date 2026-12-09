@@ -1,0 +1,292 @@
+From 0161ccbf50b28af926e4fe528346203b8bd7545d Mon Sep 17 00:00:00 2001
+From: CadenGithubB <136710591+CadenGithubB@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 18:58:45 -0500
+Subject: [PATCH 06/23] metal : short-row Q8_0 mat-vec without the threadgroup
+ reduction
+
+Port to llama.cpp tag b12973 (the version Ollama v0.40.21 pins). The numbers
+below were measured with the same change on the 2ed8d09-based build.
+
+For Q8_0 rows of at most 256 columns, a new kernel sums in registers
+(simd_sum) instead of through threadgroup memory and two barriers, with 4 rows
+per simdgroup and 8 simdgroups per threadgroup (picked by a sweep on the M1
+Max).
+
+Measured on the M1 Max, 4096 depth, 2026-12-07 (results/improvements/11-short-row-q8-kernel.md):
+19.44 -> 19.22 ms/token (-1.1%) with the default layout.
+
+Identity: every layout gave the upstream fingerprint; MUL_MAT 2894/2894 on the
+M1 in on, self-check and off modes.
+
+Off switch: GGML_METAL_MV_SHORT_OFF (self-check: GGML_METAL_MV_SHORT_VERIFY).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ ggml/src/ggml-metal/ggml-metal-device.cpp |  30 +++++-
+ ggml/src/ggml-metal/ggml-metal-device.h   |   1 +
+ ggml/src/ggml-metal/ggml-metal-ops.cpp    |  26 ++++-
+ ggml/src/ggml-metal/kernels/mul_mv.metal  | 126 ++++++++++++++++++++++
+ 4 files changed, 181 insertions(+), 2 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
+index 151f12127..78ebb1c06 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
+@@ -1110,6 +1110,12 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_meta
+ }
+ 
+ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_metal_library_t lib, const ggml_tensor * op) {
++    return ggml_metal_library_get_pipeline_mul_mv_mode(lib, op, 0);
++}
++
++// M1 fork: mode 0 picks the kernel; 1 never picks the short-row Q8_0 kernel; 2 asks for the self-checking form of the
++// short-row Q8_0 kernel (returned only where that kernel applies, otherwise the same as mode 1)
++ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_mode(ggml_metal_library_t lib, const ggml_tensor * op, int mode) {
+     GGML_TENSOR_LOCALS( int32_t, ne0, op->src[0], ne);
+     GGML_TENSOR_LOCALS( int32_t, ne1, op->src[1], ne);
+ 
+@@ -1129,6 +1135,8 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_meta
+ 
+     bool split = false;
+ 
++    bool n1_verify = false;
++
+     // use custom matrix x vector kernel
+     switch (tsrc0) {
+         case GGML_TYPE_F32:
+@@ -1194,6 +1202,23 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_meta
+                         nsg = std::min((int) N_SG_Q8_0, (nb + 7)/8);
+                     }
+                 }
++
++                // M1 fork: with one simdgroup per row group the rows need no threadgroup reduction: independent
++                // simdgroups of n1_nr0 rows each, n1_nsg of them per threadgroup (kernel_mul_mv_q8_0_f32_n1)
++                {
++                    static const bool n1_off = getenv("GGML_METAL_MV_SHORT_OFF") != nullptr;
++                    static const int  n1_nr0 = getenv("GGML_METAL_MV_SHORT_NR0") ? atoi(getenv("GGML_METAL_MV_SHORT_NR0")) : 4;
++                    static const int  n1_nsg = getenv("GGML_METAL_MV_SHORT_NSG") ? atoi(getenv("GGML_METAL_MV_SHORT_NSG")) : 8;
++
++                    const bool ok_cfg = (n1_nr0 == 2 || n1_nr0 == 4 || n1_nr0 == 8) && n1_nsg >= 1 && n1_nsg <= 8;
++
++                    if (mode != 1 && !n1_off && ok_cfg && nsg == 1 && ne00 % 32 == 0 && ne00/32 <= 8 && ne01 % n1_nr0 == 0) {
++                        nsg = n1_nsg;
++                        nr0 = n1_nr0*n1_nsg; // rows per threadgroup
++                        suffix = n1_nr0 == 2 ? "_n1_r2" : n1_nr0 == 4 ? "_n1_r4" : "_n1_r8";
++                        n1_verify = mode == 2;
++                    }
++                }
+             } break;
+         case GGML_TYPE_MXFP4:
+             {
+@@ -1341,7 +1366,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_meta
+     const int16_t r3 = (int16_t) (ne13 / ne03);
+ 
+     snprintf(base, 256, "kernel_mul_mv_%s_%s%s", ggml_type_name(tsrc0), ggml_type_name(tsrc1), suffix);
+-    snprintf(name, 256, "%s_nsg=%d_ne12=%d_r2=%d_r3=%d_split=%d", base, nsg, ne12, r2, r3, split);
++    snprintf(name, 256, "%s_nsg=%d_ne12=%d_r2=%d_r3=%d_split=%d%s", base, nsg, ne12, r2, r3, split, n1_verify ? "_verify=1" : "");
+ 
+     ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
+     if (!res.pipeline) {
+@@ -1352,6 +1377,9 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_meta
+         ggml_metal_cv_set_int16(cv, r2,             FC_MUL_MV + 3);
+         ggml_metal_cv_set_int16(cv, r3,             FC_MUL_MV + 4);
+         ggml_metal_cv_set_bool (cv, split,          FC_MUL_MV + 5);
++        if (n1_verify) {
++            ggml_metal_cv_set_bool(cv, true, FC_MUL_MV + 7);
++        }
+ 
+         res = ggml_metal_library_compile_pipeline(lib, base, name, cv);
+ 
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.h b/ggml/src/ggml-metal/ggml-metal-device.h
+index fc1386eaf..eb6aedf34 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.h
++++ b/ggml/src/ggml-metal/ggml-metal-device.h
+@@ -145,6 +145,7 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_mm
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_mma_auto   (ggml_metal_library_t lib, const struct ggml_tensor * op, bool add);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm            (ggml_metal_library_t lib, const struct ggml_tensor * op);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv            (ggml_metal_library_t lib, const struct ggml_tensor * op);
++struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_mode       (ggml_metal_library_t lib, const struct ggml_tensor * op, int mode);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id_map0    (ggml_metal_library_t lib, int ne02, int ne20);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id_zero    (ggml_metal_library_t lib);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id         (ggml_metal_library_t lib, const struct ggml_tensor * op);
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 76dd9b7b0..7aa6c1125 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -3281,7 +3281,30 @@ static int ggml_metal_op_mul_mat_mv(ggml_metal_op_t ctx, int idx) {
+     const int16_t r2 = ne12/ne02;
+     const int16_t r3 = ne13/ne03;
+ 
+-    auto pipeline = ggml_metal_library_get_pipeline_mul_mv(lib, op);
++    // M1 fork: self-check of the short-row Q8_0 kernel (GGML_METAL_MV_SHORT_VERIFY): run the upstream kernel, then
++    // the new one in its comparing form, which turns any element that differs into NaN
++    static const bool n1_verify = getenv("GGML_METAL_MV_SHORT_VERIFY") != nullptr;
++
++    ggml_metal_pipeline_with_params pipelines[2];
++    int n_pipelines = 0;
++    if (n1_verify) {
++        auto p_ref = ggml_metal_library_get_pipeline_mul_mv_mode(lib, op, 1);
++        auto p_new = ggml_metal_library_get_pipeline_mul_mv_mode(lib, op, 2);
++        if (p_new.nr0 != p_ref.nr0 || p_new.nsg != p_ref.nsg) {
++            pipelines[n_pipelines++] = p_ref;
++            pipelines[n_pipelines++] = p_new;
++        }
++    }
++    if (n_pipelines == 0) {
++        pipelines[n_pipelines++] = ggml_metal_library_get_pipeline_mul_mv(lib, op);
++    }
++
++    for (int i_pipeline = 0; i_pipeline < n_pipelines; ++i_pipeline) {
++    if (i_pipeline > 0) {
++        ggml_metal_op_concurrency_reset(ctx);
++    }
++
++    auto pipeline = pipelines[i_pipeline];
+ 
+     const int nr0 = pipeline.nr0;
+     const int nr1 = pipeline.nr1;
+@@ -3327,6 +3350,7 @@ static int ggml_metal_op_mul_mat_mv(ggml_metal_op_t ctx, int idx) {
+     } else {
+         ggml_metal_encoder_dispatch_threadgroups(enc, ((ne01 + nr0*nsg - 1)/(nr0*nsg)), ((ne11 + nr1 - 1)/nr1), ne12*ne13, 32, nsg, 1);
+     }
++    }
+ 
+     return 1;
+ }
+diff --git a/ggml/src/ggml-metal/kernels/mul_mv.metal b/ggml/src/ggml-metal/kernels/mul_mv.metal
+index 1a7b9afe3..1a9672db2 100644
+--- a/ggml/src/ggml-metal/kernels/mul_mv.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mv.metal
+@@ -597,6 +597,132 @@ kernel void kernel_mul_mv_q8_0_f32(
+     kernel_mul_mv_q8_0_f32_impl<N_R0_Q8_0, constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, shmem, tgpig, tiisg, sgitg);
+ }
+ 
++// M1 fork: Q8_0 mat-vec for rows of at most 8 blocks (256 columns) run with one simdgroup per row group
++// (kernel_mul_mv_q8_0_f32_impl with FC_mul_mv_nsg == 1). There the threadgroup-memory reduction of
++// helper_mv_reduce_and_write sums a vector holding the simdgroup total in lane 0 and +0.0 elsewhere, so it is done
++// here in registers, with no threadgroup memory and no threadgroup barrier. Every simdgroup is independent and
++// handles NR0 rows; a threadgroup holds FC_mul_mv_nsg of them. Each lane evaluates the same expressions on the same
++// data as in kernel_mul_mv_q8_0_f32_impl.
++constant bool FC_mul_mv_n1_verify_ [[function_constant(FC_MUL_MV + 7)]];
++constant bool FC_mul_mv_n1_verify = is_function_constant_defined(FC_mul_mv_n1_verify_) ? FC_mul_mv_n1_verify_ : false;
++
++template<short NR0>
++void kernel_mul_mv_q8_0_f32_n1_impl(
++        constant ggml_metal_kargs_mul_mv & args,
++        device const char * src0,
++        device const char * src1,
++        device       char * dst,
++        uint3  tgpig,
++        ushort tiisg,
++        ushort sgitg) {
++    const short NSG = FC_mul_mv_nsg;
++
++    constexpr short NW = N_SIMDWIDTH;
++    constexpr short NQ = 8;
++
++    const int nb = args.ne00/QK8_0;
++
++    const int r0 = (tgpig.x*NSG + sgitg)*NR0;
++    const int r1 = tgpig.y;
++    const int im = tgpig.z;
++
++    if (r0 >= args.ne01) {
++        return;
++    }
++
++    const uint i12 = im%FC_mul_mv_ne12;
++    const uint i13 = im/FC_mul_mv_ne12;
++
++    const uint64_t offset1 = r1*args.nb11 + (i12        )*args.nb12 + (i13        )*args.nb13;
++
++    device const float      * y = (device const float      *) (src1 + offset1);
++
++    // pointers to src0 rows
++    device const block_q8_0 * ax[NR0];
++    FOR_UNROLL (short row = 0; row < NR0; ++row) {
++        const uint64_t offset0 = (r0 + row)*args.nb01 + (i12/FC_mul_mv_r2)*args.nb02 + (i13/FC_mul_mv_r3)*args.nb03;
++
++        ax[row] = (device const block_q8_0 *) ((device char *) src0 + offset0);
++    }
++
++    float sumf[NR0] = { 0.f };
++
++    const short ix = tiisg/(NW/NQ);
++    const short il = tiisg%(NW/NQ);
++
++    const int ib0 = ix;
++
++    float yl[NQ];
++
++    device const float * yb = y + ib0*QK8_0 + il*NQ;
++
++    // each thread in a SIMD group deals with NQ quants at a time
++    for (int ib = ib0; ib < nb; ib += NQ) {
++        for (short i = 0; i < NQ; ++i) {
++            yl[i] = yb[i];
++        }
++
++        for (short row = 0; row < NR0; row++) {
++            device const int8_t * qs = ax[row][ib].qs + il*NQ;
++
++            float sumq = 0.f;
++            FOR_UNROLL (short i = 0; i < NQ; ++i) {
++                sumq += qs[i] * yl[i];
++            }
++
++            sumf[row] += sumq*ax[row][ib].d;
++        }
++
++        yb += NQ*QK8_0;
++    }
++
++    device float * dst_f32 = (device float *) dst + (uint64_t)im*args.ne0*args.ne1 + (uint64_t)r1*args.ne0;
++
++    for (short row = 0; row < NR0; ++row) {
++        // the simdgroup total, then the sum of [total, +0.0 x 31] that helper_mv_reduce_and_write computes
++        const float s0  = simd_sum(sumf[row]);
++        const float tot = simd_sum(tiisg == 0 ? s0 : 0.0f);
++
++        if (tiisg == 0 && r0 + row < args.ne01) {
++            if (FC_mul_mv_n1_verify) {
++                // self-check: dst already holds the result of kernel_mul_mv_q8_0_f32_impl; NaN on any difference
++                if (as_type<uint>(dst_f32[r0 + row]) != as_type<uint>(tot)) {
++                    dst_f32[r0 + row] = as_type<float>(0x7fc00000u);
++                }
++            } else {
++                dst_f32[r0 + row] = tot;
++            }
++        }
++    }
++}
++
++typedef void (kernel_mul_mv_q8_0_f32_n1_t)(
++        constant ggml_metal_kargs_mul_mv & args,
++        device const char * src0,
++        device const char * src1,
++        device       char * dst,
++        threadgroup  char * shmem [[threadgroup(0)]],
++        uint3  tgpig[[threadgroup_position_in_grid]],
++        ushort tiisg[[thread_index_in_simdgroup]],
++        ushort sgitg[[simdgroup_index_in_threadgroup]]);
++
++template<short NR0>
++kernel void kernel_mul_mv_q8_0_f32_n1(
++        constant ggml_metal_kargs_mul_mv & args,
++        device const char * src0,
++        device const char * src1,
++        device       char * dst,
++        threadgroup  char * shmem [[threadgroup(0)]],
++        uint3  tgpig[[threadgroup_position_in_grid]],
++        ushort tiisg[[thread_index_in_simdgroup]],
++        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
++    kernel_mul_mv_q8_0_f32_n1_impl<NR0>(args, src0, src1, dst, tgpig, tiisg, sgitg);
++}
++
++template [[host_name("kernel_mul_mv_q8_0_f32_n1_r2")]] kernel kernel_mul_mv_q8_0_f32_n1_t kernel_mul_mv_q8_0_f32_n1<2>;
++template [[host_name("kernel_mul_mv_q8_0_f32_n1_r4")]] kernel kernel_mul_mv_q8_0_f32_n1_t kernel_mul_mv_q8_0_f32_n1<4>;
++template [[host_name("kernel_mul_mv_q8_0_f32_n1_r8")]] kernel kernel_mul_mv_q8_0_f32_n1_t kernel_mul_mv_q8_0_f32_n1<8>;
++
+ // mat-vec kernel processing in chunks of float4
+ // chpb - chunks per quantization block
+ template<short r1ptg, typename q_t, short chpb, void (*deq_t4)(device const q_t *, short, thread float4 &) >

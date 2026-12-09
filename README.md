@@ -83,6 +83,12 @@ generation, identical text 8 of 8. Details: [docs/OLLAMA.md](docs/OLLAMA.md).
 llama.cpp tag `b12973` + 18 change commits (one per change) + 5 test-only commits + docs and kit. The same
 changes are being offered to llama.cpp itself as pull requests against its current version.
 
+## Test it on your own Mac
+
+[tester/](tester/README.md) is a self-contained kit: it fetches stock llama.cpp b12973, applies these changes
+as plain patch files, builds both, downloads the tested model (only after you confirm), and compares speed and
+generated text. It is written so that an AI assistant can review every file and walk you through it.
+
 ## Repository guide
 
 - [docs/RESULTS.md](docs/RESULTS.md): every measured number, with its source and method.

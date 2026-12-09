@@ -1,0 +1,60 @@
+# Reference results (Apple M1 Max, 32 GPU cores, 64 GB)
+
+**Setup:**
+- **Model:** Qwen4-35B-A3B Q4_K_M (`bartowski/Qwen4-35B-A3B-GGUF`).
+- **MTP draft head:** `ggml-org/Qwen4-35B-A3B-GGUF` `mtp-Qwen4-35B-A3B-Q8_0.gguf`, drafting up to 3 tokens.
+- **Builds:** stock llama.cpp b12973 against b12973 with the patches in `patches/`. Same build settings.
+- **Method:** the same method as `scripts/4-test.sh`, a different document, December 2026.
+
+**Same text:** every request produced identical text in both builds. That holds in plain mode and with the head,
+at every context length.
+
+## Writing replies (tokens/s, mean of 3 requests × 400 tokens, temperature 0)
+
+| context | plain: stock → modified | with MTP head: stock → modified |
+|---|---|---|
+| 4K | 45.0 → 52.3 (**+16%**) | 48.9 → 58.3 (**+19%**) |
+| 262K | 30.1 → 47.5 (**+58%**) | 35.6 → 51.7 (**+45%**) |
+| 768K | 17.6 → 42.1 (**+140%**) | 22.5 → 41.2 (**+83%**) |
+| 1M | 15.4 → 40.3 (**+162%**) | does not fit on the GPU with the head |
+
+## Reading a prompt (tokens/s, reading 6,144 more tokens with that much context already present)
+
+| context | stock → modified |
+|---|---|
+| 262K | 425 → 487 (**+15%**) |
+| 768K | 233 → 367 (**+58%**) |
+| 1M | 191 → 332 (**+74%**) |
+
+At 4K, one run measured 610 → 577 (−5%) on this base, while an earlier run on a newer llama.cpp showed no difference (622 vs 619); this is being re-checked.
+
+## Through Ollama
+
+Ollama v0.40.21 was built from source against these changes and tested on qwopus3.6-coder 35B-A3B (a Qwen 3.6
+MoE). Replies were **+13% to +15%** faster, with identical text in 8 of 8 requests.
+
+## Other models (identity check, generation speed at short context, single runs)
+
+| Model | Change |
+|---|---|
+| Qwen3-30B-A3B | about +5% |
+| gemma-4-26B-A4B, gpt-oss-20b, Inkling-2-Mini, Qwen3.8-27B | +1% to +3% |
+| Llama-3.1-8B, gemma-3-1b (dense) | unchanged |
+
+All produced text identical to stock.
+
+## Memory on a 64 GB Mac
+
+- **GPU limit:** by default macOS lets the GPU use about 53 GB.
+- **Model files:**
+  - Q4_0: 32.2 GB
+  - UD-Q4_K_M: 35.2 GB
+  - Q4_K_M: 37.3 GB
+  - Q5_K_M: 43.1 GB
+  - Q6_K: 53.3 GB (too big for the default limit)
+  - head: 2.0 GB
+- **Conversation memory, on top of the model:** the same for every quant. About 7 GB at 262K, 14 GB at 512K, 20 GB
+  at 768K and 26 GB at 1M. The head adds about 10% of that.
+- **Tested combinations:**
+  - Q4_K_M at 512K with the head and the vision file runs fully on the GPU.
+  - 1M fits without the head, not with it.

@@ -1,0 +1,124 @@
+From 1d986421938634377cc2654bd1efdbed0066a450 Mon Sep 17 00:00:00 2001
+From: CadenGithubB <136710591+CadenGithubB@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 18:58:45 -0500
+Subject: [PATCH 07/23] metal : faster mask scan in batched sparse attention
+
+Port to llama.cpp tag b12973 (the version Ollama v0.40.21 pins). The numbers
+below were measured with the same change on the 2ed8d09-based build.
+
+kernel_flash_attn_ext_vec_idx turns each query's mask row into an index list.
+It now skips a whole step of entries when they are all -inf (f16 bit pattern
+0xFC00) and tests the rest one by one exactly as before. Integer logic only.
+This speeds up prompt reading at long context.
+
+Measured on the M1 Max, prompt reading, same binary on/off, 2026-12-07
+(results/improvements/12-fast-mask-scan.md): 1M depth 5.048 -> 3.849 ms/token (-23.7%) with a
+step of 8; with the default step of 32, 5.104 -> 3.543 ms (median of 2
+rounds). 262144 depth 2.297 -> 2.177 ms (-5.2%). 4096 unchanged.
+
+Identity: read fingerprints equal upstream's at every depth; FLASH_ATTN_EXT
+5604/5604 on the M1 with the change on and off.
+
+Off switch: GGML_METAL_FA_SCAN_FAST_OFF (GGML_METAL_FA_SCAN_STEP sets the step).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ ggml/src/ggml-metal/ggml-metal-device.cpp | 16 +++++++++--
+ ggml/src/ggml-metal/ggml-metal-impl.h     |  1 +
+ ggml/src/ggml-metal/kernels/fa_aux.metal  | 34 ++++++++++++++++++++++-
+ 3 files changed, 48 insertions(+), 3 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
+index 78ebb1c06..a5872f6a6 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
+@@ -2218,11 +2218,23 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_v
+ 
+     char name[256];
+ 
+-    snprintf(name, 256, "kernel_flash_attn_ext_vec_idx");
++    // M1 fork: the scan skips runs of masked (-inf) entries with integer compares, "step" entries at a time
++    static const bool fast = getenv("GGML_METAL_FA_SCAN_FAST_OFF") == nullptr;
++    static const int  step_env = getenv("GGML_METAL_FA_SCAN_STEP") ? atoi(getenv("GGML_METAL_FA_SCAN_STEP")) : 32;
++    static const int  step = (step_env >= 4 && step_env <= 256 && step_env % 4 == 0) ? step_env : 32;
++
++    snprintf(name, 256, "kernel_flash_attn_ext_vec_idx_fast=%d_step=%d", fast ? 1 : 0, step);
+ 
+     ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
+     if (!res.pipeline) {
+-        res = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
++        ggml_metal_cv_t cv = ggml_metal_cv_init();
++
++        ggml_metal_cv_set_bool (cv, fast, FC_FLASH_ATTN_EXT_VEC_IDX + 0);
++        ggml_metal_cv_set_int16(cv, (int16_t) step, FC_FLASH_ATTN_EXT_VEC_IDX + 1);
++
++        res = ggml_metal_library_compile_pipeline(lib, "kernel_flash_attn_ext_vec_idx", name, cv);
++
++        ggml_metal_cv_free(cv);
+     }
+ 
+     GGML_UNUSED(op);
+diff --git a/ggml/src/ggml-metal/ggml-metal-impl.h b/ggml/src/ggml-metal/ggml-metal-impl.h
+index 27d4eb69b..3a81e79a7 100644
+--- a/ggml/src/ggml-metal/ggml-metal-impl.h
++++ b/ggml/src/ggml-metal/ggml-metal-impl.h
+@@ -133,6 +133,7 @@
+ #define FC_MUL_MV_MMA                  2300
+ #define FC_TOP_K_MASK                  2400
+ #define FC_GROUP_NORM                  2500
++#define FC_FLASH_ATTN_EXT_VEC_IDX      2600
+ 
+ // op-specific constants
+ #define OP_FLASH_ATTN_EXT_NQPSG 8
+diff --git a/ggml/src/ggml-metal/kernels/fa_aux.metal b/ggml/src/ggml-metal/kernels/fa_aux.metal
+index 4eebf272f..4448cbd7e 100644
+--- a/ggml/src/ggml-metal/kernels/fa_aux.metal
++++ b/ggml/src/ggml-metal/kernels/fa_aux.metal
+@@ -253,6 +253,14 @@ kernel void kernel_flash_attn_ext_blk(
+         dst[((i3*args.ne32 + i2)*nblk1 + i1)*nblk0 + i0] = res;
+     }
+ }
++// M1 fork: when set, the scan below first tests "step" mask entries at a time against the bit pattern of -inf (0xFC00
++// as f16) and only looks at them one by one when at least one differs. The entries it then tests, the test itself
++// and the order are the same, so the list is the same.
++constant bool FC_flash_attn_ext_vec_idx_fast_ [[function_constant(FC_FLASH_ATTN_EXT_VEC_IDX + 0)]];
++constant bool FC_flash_attn_ext_vec_idx_fast = is_function_constant_defined(FC_flash_attn_ext_vec_idx_fast_) ? FC_flash_attn_ext_vec_idx_fast_ : false;
++constant short FC_flash_attn_ext_vec_idx_step_ [[function_constant(FC_FLASH_ATTN_EXT_VEC_IDX + 1)]];
++constant short FC_flash_attn_ext_vec_idx_step = is_function_constant_defined(FC_flash_attn_ext_vec_idx_step_) ? FC_flash_attn_ext_vec_idx_step_ : 8;
++
+ // compress the finite entries of each KQ mask row into a list of KV indices (ascending order),
+ // padded with -1 up to n_kv_max_padded (a multiple of OP_FLASH_ATTN_EXT_VEC_NCPSG)
+ // one threadgroup per mask row; the mask remains the single source of truth for the values
+@@ -285,7 +293,31 @@ kernel void kernel_flash_attn_ext_vec_idx(
+     int cnt = 0;  // total finite entries in the slice
+     int nloc = 0; // finite entries kept in registers
+     int local[NLOCAL];
+-    for (int i = r0; i < r1; ++i) {
++    int i = r0;
++    if (FC_flash_attn_ext_vec_idx_fast) {
++        device const ushort * pu = (device const ushort *) pm;
++        const int STEP = FC_flash_attn_ext_vec_idx_step; // a multiple of 4
++        for (; i + STEP <= r1; i += STEP) {
++            // bits that differ from -inf anywhere in the step
++            ushort4 diff = ushort4(0);
++            for (int b = 0; b < STEP; b += 4) {
++                diff |= *((device const packed_ushort4 *) (pu + i + b)) ^ ushort4(0xFC00);
++            }
++            if (all(diff == ushort4(0))) {
++                continue; // every entry of the step equals -inf: none is finite
++            }
++            for (int k = i; k < i + STEP; ++k) {
++                if (isfinite((float) pm[k])) {
++                    if (nloc < NLOCAL) {
++                        local[nloc] = k;
++                        nloc++;
++                    }
++                    cnt++;
++                }
++            }
++        }
++    }
++    for (; i < r1; ++i) {
+         if (isfinite((float) pm[i])) {
+             if (nloc < NLOCAL) {
+                 local[nloc] = i;
