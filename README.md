@@ -44,13 +44,21 @@ until a re-run settles it. Sources and every other number: [docs/RESULTS.md](doc
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/img/models-dark.svg">
-    <img alt="Writing speed per tested model, b12973 to this fork, short context: Qwen 4 Q4_K_M +19.8% (with head +18.6%), Unsloth UD-Q4_K_M +17.4% (head +10.8%), Q5_K_M +15.3% (head +9.5%), Q4_0 +8.6% (head +10.0%); Qwen3-30B-A3B +5.1%; Inkling-2-Mini +1.0%; gemma-4-26B-A4B +1.0%; gpt-oss-20b +0.4%; Qwen3.5-0.8B +8.4%; Qwen3.8-27B Q8_0 +3.1%, UD-Q4_K_M +1.4%; gemma-3-1b +1.0%; Llama-3.1-8B Q8_0 +0.4%, Q4_K_M +0.1%" src="docs/img/models-light.svg" width="820">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/img/models-qwen4-dark.svg">
+    <img alt="Qwen 4 35B-A3B quants, writing speed at short context in tokens/s. Q4_K_M: stock 45.1, stock + MTP head 49.1, this fork 54.0, this fork + head 58.3. Unsloth UD-Q4_K_M: stock 43.2, stock + head 44.2, this fork + head 49.0, this fork 50.7. Q5_K_M: stock + head 41.3, stock 42.1, this fork + head 45.3, this fork 48.6. Q4_0: stock 54.6, stock + head 56.0, this fork 59.3, this fork + head 61.6." src="docs/img/models-qwen4-light.svg" width="820">
+  </picture>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/img/models-others-dark.svg">
+    <img alt="Other tested models, change in writing speed: Qwen3-30B-A3B +5.1%, Inkling-2-Mini +1.0%, gemma-4-26B-A4B +1.0%, gpt-oss-20b +0.4%; Qwen3.5-0.8B +8.4%, Qwen3.8-27B Q8_0 +3.1%, Qwen3.8-27B UD-Q4_K_M +1.4%, gemma-3-1b +1.0%, Llama-3.1-8B Q8_0 +0.4%, Q4_K_M +0.1%" src="docs/img/models-others-light.svg" width="820">
   </picture>
 </p>
 
 <sub>Short-context writing speed from the b12973 identity runs: total tokens over total writing time across 31
-requests per model (10 with the MTP head), with identical text on every model. These requests mix lengths and
+requests per model (10 with the MTP head), with identical text on every model. For the Unsloth UD-Q4_K_M and
+Q5_K_M files this fork is fastest without the MTP head. These requests mix lengths and
 topics, so the Qwen 4 Q4_K_M figure here (+19.8%) differs a little from the 4K figure in the charts above
 (+16.1%, three fixed requests after a 4K document). Through Ollama (v0.40.21 built against these changes),
 qwopus3.6-coder 35B-A3B wrote 13-15% faster with identical text.</sub>

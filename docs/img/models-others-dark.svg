@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 580" width="820" height="580" role="img" aria-labelledby="t d" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+<title id="t">Other tested models: writing speed, unmodified llama.cpp b12973 → this fork</title>
+<desc id="d">Qwen3-30B-A3B Q4_K_M: 72.94 to 76.66 tokens per second; Inkling-2-Mini UD-Q4_K_M: 17.53 to 17.71 tokens per second; gemma-4-26B-A4B UD-Q4_K_M: 57.83 to 58.41 tokens per second; gpt-oss-20b MXFP4: 72.9 to 73.2 tokens per second; Qwen3.5-0.8B Q8_0: 161.92 to 175.58 tokens per second; Qwen3.8-27B Q8_0: 11.96 to 12.33 tokens per second; Qwen3.8-27B UD-Q4_K_M: 13.45 to 13.64 tokens per second; gemma-3-1b Q8_0: 146.36 to 147.81 tokens per second; Llama-3.1-8B Q8_0: 40.08 to 40.24 tokens per second; Llama-3.1-8B Q4_K_M: 45.45 to 45.48 tokens per second</desc>
+<rect width="820" height="580" rx="8" fill="#191919"/>
+<text x="20" y="34" font-size="18" font-weight="600" fill="#efefef">Other tested models: writing speed, unmodified llama.cpp b12973 → this fork</text>
+<text x="20" y="56" font-size="13" fill="#9c9c9c">Change in tokens per second at short context, from the identity runs (identical text on every model)</text>
+<rect x="12" y="84" width="796" height="178" rx="8" fill="#242424"/>
+<text x="24" y="111" font-size="14" font-weight="600" fill="#efefef">Other mixture-of-experts models</text>
+<line x1="270.0" x2="270.0" y1="128" y2="256" stroke="#474747" stroke-width="1"/>
+<text x="270.0" y="111" font-size="10" text-anchor="middle" fill="#9c9c9c">+0%</text>
+<line x1="330.0" x2="330.0" y1="128" y2="256" stroke="#303030" stroke-width="1"/>
+<text x="330.0" y="111" font-size="10" text-anchor="middle" fill="#9c9c9c">+2%</text>
+<line x1="390.0" x2="390.0" y1="128" y2="256" stroke="#303030" stroke-width="1"/>
+<text x="390.0" y="111" font-size="10" text-anchor="middle" fill="#9c9c9c">+4%</text>
+<line x1="450.0" x2="450.0" y1="128" y2="256" stroke="#303030" stroke-width="1"/>
+<text x="450.0" y="111" font-size="10" text-anchor="middle" fill="#9c9c9c">+6%</text>
+<line x1="510.0" x2="510.0" y1="128" y2="256" stroke="#303030" stroke-width="1"/>
+<text x="510.0" y="111" font-size="10" text-anchor="middle" fill="#9c9c9c">+8%</text>
+<line x1="570.0" x2="570.0" y1="128" y2="256" stroke="#303030" stroke-width="1"/>
+<text x="570.0" y="111" font-size="10" text-anchor="middle" fill="#9c9c9c">+10%</text>
+<text x="36" y="149" font-size="12" fill="#efefef">Qwen3-30B-A3B Q4_K_M</text>
+<rect x="270" y="136" width="153.0" height="16" rx="3" fill="#338ced"/>
+<text x="431.0" y="149" font-size="12" font-weight="600" fill="#efefef">+5.1%</text>
+<text x="792" y="149" font-size="11" text-anchor="end" fill="#9c9c9c">72.9 → 76.7 t/s</text>
+<text x="36" y="181" font-size="12" fill="#efefef">Inkling-2-Mini UD-Q4_K_M</text>
+<rect x="270" y="168" width="30.8" height="16" rx="3" fill="#338ced"/>
+<text x="308.8" y="181" font-size="12" font-weight="600" fill="#efefef">+1.0%</text>
+<text x="792" y="181" font-size="11" text-anchor="end" fill="#9c9c9c">17.5 → 17.7 t/s</text>
+<text x="36" y="213" font-size="12" fill="#efefef">gemma-4-26B-A4B UD-Q4_K_M</text>
+<rect x="270" y="200" width="30.1" height="16" rx="3" fill="#338ced"/>
+<text x="308.1" y="213" font-size="12" font-weight="600" fill="#efefef">+1.0%</text>
+<text x="792" y="213" font-size="11" text-anchor="end" fill="#9c9c9c">57.8 → 58.4 t/s</text>
+<text x="36" y="245" font-size="12" fill="#efefef">gpt-oss-20b MXFP4</text>
+<rect x="270" y="232" width="12.3" height="16" rx="3" fill="#338ced"/>
+<text x="290.3" y="245" font-size="12" font-weight="600" fill="#efefef">+0.4%</text>
+<text x="792" y="245" font-size="11" text-anchor="end" fill="#9c9c9c">72.9 → 73.2 t/s</text>
+<rect x="12" y="284" width="796" height="242" rx="8" fill="#242424"/>
+<text x="24" y="311" font-size="14" font-weight="600" fill="#efefef">Dense and small models</text>
+<line x1="270.0" x2="270.0" y1="328" y2="520" stroke="#474747" stroke-width="1"/>
+<text x="270.0" y="311" font-size="10" text-anchor="middle" fill="#9c9c9c">+0%</text>
+<line x1="330.0" x2="330.0" y1="328" y2="520" stroke="#303030" stroke-width="1"/>
+<text x="330.0" y="311" font-size="10" text-anchor="middle" fill="#9c9c9c">+2%</text>
+<line x1="390.0" x2="390.0" y1="328" y2="520" stroke="#303030" stroke-width="1"/>
+<text x="390.0" y="311" font-size="10" text-anchor="middle" fill="#9c9c9c">+4%</text>
+<line x1="450.0" x2="450.0" y1="328" y2="520" stroke="#303030" stroke-width="1"/>
+<text x="450.0" y="311" font-size="10" text-anchor="middle" fill="#9c9c9c">+6%</text>
+<line x1="510.0" x2="510.0" y1="328" y2="520" stroke="#303030" stroke-width="1"/>
+<text x="510.0" y="311" font-size="10" text-anchor="middle" fill="#9c9c9c">+8%</text>
+<line x1="570.0" x2="570.0" y1="328" y2="520" stroke="#303030" stroke-width="1"/>
+<text x="570.0" y="311" font-size="10" text-anchor="middle" fill="#9c9c9c">+10%</text>
+<text x="36" y="349" font-size="12" fill="#efefef">Qwen3.5-0.8B Q8_0</text>
+<rect x="270" y="336" width="253.1" height="16" rx="3" fill="#338ced"/>
+<text x="531.1" y="349" font-size="12" font-weight="600" fill="#efefef">+8.4%</text>
+<text x="792" y="349" font-size="11" text-anchor="end" fill="#9c9c9c">161.9 → 175.6 t/s</text>
+<text x="36" y="381" font-size="12" fill="#efefef">Qwen3.8-27B Q8_0</text>
+<rect x="270" y="368" width="92.8" height="16" rx="3" fill="#338ced"/>
+<text x="370.8" y="381" font-size="12" font-weight="600" fill="#efefef">+3.1%</text>
+<text x="792" y="381" font-size="11" text-anchor="end" fill="#9c9c9c">12.0 → 12.3 t/s</text>
+<text x="36" y="413" font-size="12" fill="#efefef">Qwen3.8-27B UD-Q4_K_M</text>
+<rect x="270" y="400" width="42.4" height="16" rx="3" fill="#338ced"/>
+<text x="320.4" y="413" font-size="12" font-weight="600" fill="#efefef">+1.4%</text>
+<text x="792" y="413" font-size="11" text-anchor="end" fill="#9c9c9c">13.4 → 13.6 t/s</text>
+<text x="36" y="445" font-size="12" fill="#efefef">gemma-3-1b Q8_0</text>
+<rect x="270" y="432" width="29.7" height="16" rx="3" fill="#338ced"/>
+<text x="307.7" y="445" font-size="12" font-weight="600" fill="#efefef">+1.0%</text>
+<text x="792" y="445" font-size="11" text-anchor="end" fill="#9c9c9c">146.4 → 147.8 t/s</text>
+<text x="36" y="477" font-size="12" fill="#efefef">Llama-3.1-8B Q8_0</text>
+<rect x="270" y="464" width="12.0" height="16" rx="3" fill="#338ced"/>
+<text x="290.0" y="477" font-size="12" font-weight="600" fill="#efefef">+0.4%</text>
+<text x="792" y="477" font-size="11" text-anchor="end" fill="#9c9c9c">40.1 → 40.2 t/s</text>
+<text x="36" y="509" font-size="12" fill="#efefef">Llama-3.1-8B Q4_K_M</text>
+<rect x="270" y="496" width="2.0" height="16" rx="3" fill="#338ced"/>
+<text x="280.0" y="509" font-size="12" font-weight="600" fill="#efefef">+0.1%</text>
+<text x="792" y="509" font-size="11" text-anchor="end" fill="#9c9c9c">45.5 → 45.5 t/s</text>
+<text x="20" y="564" font-size="11" fill="#9c9c9c">M1 Max 64 GB. Single runs at short context: changes under about 2% are within run-to-run noise.</text>
+</svg>
