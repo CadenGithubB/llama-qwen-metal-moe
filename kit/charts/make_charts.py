@@ -10,27 +10,31 @@ import os
 
 READING = {
     "title": "Reading a prompt",
-    "subtitle": "Tokens per second read when the conversation is already this long (higher is better)",
+    "subtitle": "Tokens per second read with this much conversation already in place (higher is better)",
     "groups": [
-        # label, upstream, this fork  (read_speed11 run, medians of 3 rounds, first 11 changes)
-        ("4K context", 622.1, 619.0),
-        ("262K context", 426.6, 490.4),
-        ("1M context", 193.7, 321.7),
+        # label, upstream b12973, b12973 + changes (6144 more tokens read at that depth, one run each, 2026-12-09)
+        ("4K", 609.6, 577.1),
+        ("262K", 425.1, 487.2),
+        ("768K", 232.6, 366.8),
+        ("1M", 191.1, 332.0),
     ],
-    "note": "M1 Max, Qwen4-35B-A3B Q4_K_M. Measured after the first 11 changes; the later ones target generation.",
+    "note": "M1 Max, Qwen4-35B-A3B Q4_K_M, llama.cpp b12973. One run each; the 4K result is being re-checked.",
 }
 
 GENERATING = {
     "title": "Generating a reply",
     "subtitle": "Tokens per second written by llama-server (higher is better)",
     "groups": [
-        ("4K", 44.65, 53.57),
-        ("4K + MTP head", 52.02, 61.05),
-        ("262K", 29.92, 48.12),
-        ("262K + MTP head", 37.92, 56.01),
-        ("1M", 14.7, 39.2),
+        # label, upstream b12973, b12973 + changes (mean of 3 requests x 400 tokens, temperature 0, 2026-12-09)
+        ("4K", 45.01, 52.26),
+        ("4K + head", 48.91, 58.29),
+        ("262K", 30.05, 47.46),
+        ("262K + head", 35.63, 51.65),
+        ("768K", 17.59, 42.14),
+        ("768K + head", 22.51, 41.21),
+        ("1M", 15.41, 40.30),
     ],
-    "note": "M1 Max, Qwen4-35B-A3B Q4_K_M, output identical to upstream. 1M measured with the first 15 changes.",
+    "note": "M1 Max, Qwen4-35B-A3B Q4_K_M, llama.cpp b12973; identical text in every request. The head does not fit at 1M.",
 }
 
 THEMES = {
@@ -60,7 +64,7 @@ def bar(x, y, w, h, color):
 
 def chart(spec, theme):
     t = THEMES[theme]
-    W, H = 760, 400
+    W, H = 820, 400
     left, right, top, bottom = 56, 20, 104, 64
     pw, ph = W - left - right, H - top - bottom
     vmax = max(max(u, f) for _, u, f in spec["groups"])
@@ -68,7 +72,7 @@ def chart(spec, theme):
     sy = lambda v: top + ph - v / ymax * ph
     n = len(spec["groups"])
     gw = pw / n
-    bw = min(56, gw * 0.3)
+    bw = min(56, gw * 0.36)
     gap = 2
 
     o = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" '
@@ -97,7 +101,7 @@ def chart(spec, theme):
         xu, xf = cx - bw - gap / 2, cx + gap / 2
         for x, val, color in ((xu, u, t["base"]), (xf, f, t["fork"])):
             o.append(bar(x, sy(val), bw, ph + top - sy(val), color))
-            o.append(f'<text x="{x + bw / 2:.1f}" y="{sy(val) - 6:.1f}" font-size="11" text-anchor="middle" fill="{t["ink2"]}">{val:g}</text>')
+            o.append(f'<text x="{x + bw / 2:.1f}" y="{sy(val) - 6:.1f}" font-size="{11 if bw >= 34 else 10}" text-anchor="middle" fill="{t["ink2"]}">{val:.1f}</text>')
         pct = (f / u - 1) * 100
         sign = "+" if pct >= 0.5 else ("" if pct > -0.5 else "")
         txt = "same" if abs(pct) < 0.5 else f"{sign}{pct:.0f}%"

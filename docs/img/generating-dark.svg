@@ -1,52 +1,64 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 400" width="760" height="400" role="img" aria-labelledby="t d" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 400" width="820" height="400" role="img" aria-labelledby="t d" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
 <title id="t">Generating a reply: upstream llama.cpp vs llama-qwen-metal-moe</title>
-<desc id="d">4K: upstream 44.65, this fork 53.57 tokens per second; 4K + MTP head: upstream 52.02, this fork 61.05 tokens per second; 262K: upstream 29.92, this fork 48.12 tokens per second; 262K + MTP head: upstream 37.92, this fork 56.01 tokens per second; 1M: upstream 14.7, this fork 39.2 tokens per second</desc>
-<rect width="760" height="400" rx="8" fill="#191919"/>
+<desc id="d">4K: upstream 45.01, this fork 52.26 tokens per second; 4K + head: upstream 48.91, this fork 58.29 tokens per second; 262K: upstream 30.05, this fork 47.46 tokens per second; 262K + head: upstream 35.63, this fork 51.65 tokens per second; 768K: upstream 17.59, this fork 42.14 tokens per second; 768K + head: upstream 22.51, this fork 41.21 tokens per second; 1M: upstream 15.41, this fork 40.3 tokens per second</desc>
+<rect width="820" height="400" rx="8" fill="#191919"/>
 <text x="20" y="34" font-size="20" font-weight="600" fill="#efefef">Generating a reply</text>
 <text x="20" y="58" font-size="13" fill="#9c9c9c">Tokens per second written by llama-server (higher is better)</text>
 <rect x="20" y="70" width="12" height="12" rx="2" fill="#757575"/>
 <text x="38" y="80" font-size="13" fill="#9c9c9c">upstream llama.cpp</text>
 <rect x="191.6" y="70" width="12" height="12" rx="2" fill="#338ced"/>
 <text x="209.6" y="80" font-size="13" fill="#9c9c9c">llama-qwen-metal-moe</text>
-<line x1="56" x2="740" y1="336.0" y2="336.0" stroke="#474747" stroke-width="1"/>
+<line x1="56" x2="800" y1="336.0" y2="336.0" stroke="#474747" stroke-width="1"/>
 <text x="48" y="340.0" font-size="11" text-anchor="end" fill="#9c9c9c">0</text>
-<line x1="56" x2="740" y1="278.0" y2="278.0" stroke="#303030" stroke-width="1"/>
+<line x1="56" x2="800" y1="278.0" y2="278.0" stroke="#303030" stroke-width="1"/>
 <text x="48" y="282.0" font-size="11" text-anchor="end" fill="#9c9c9c">20</text>
-<line x1="56" x2="740" y1="220.0" y2="220.0" stroke="#303030" stroke-width="1"/>
+<line x1="56" x2="800" y1="220.0" y2="220.0" stroke="#303030" stroke-width="1"/>
 <text x="48" y="224.0" font-size="11" text-anchor="end" fill="#9c9c9c">40</text>
-<line x1="56" x2="740" y1="162.0" y2="162.0" stroke="#303030" stroke-width="1"/>
+<line x1="56" x2="800" y1="162.0" y2="162.0" stroke="#303030" stroke-width="1"/>
 <text x="48" y="166.0" font-size="11" text-anchor="end" fill="#9c9c9c">60</text>
-<line x1="56" x2="740" y1="104.0" y2="104.0" stroke="#303030" stroke-width="1"/>
+<line x1="56" x2="800" y1="104.0" y2="104.0" stroke="#303030" stroke-width="1"/>
 <text x="48" y="108.0" font-size="11" text-anchor="end" fill="#9c9c9c">80</text>
-<path d="M82.4,336.0 V210.5 Q82.4,206.5 86.4,206.5 H119.4 Q123.4,206.5 123.4,210.5 V336.0 Z" fill="#757575"/>
-<text x="102.9" y="200.5" font-size="11" text-anchor="middle" fill="#9c9c9c">44.65</text>
-<path d="M125.4,336.0 V184.6 Q125.4,180.6 129.4,180.6 H162.4 Q166.4,180.6 166.4,184.6 V336.0 Z" fill="#338ced"/>
-<text x="145.9" y="174.6" font-size="11" text-anchor="middle" fill="#9c9c9c">53.57</text>
-<text x="145.9" y="158.6" font-size="13" font-weight="600" text-anchor="middle" fill="#efefef">+20%</text>
-<text x="124.4" y="356" font-size="12" text-anchor="middle" fill="#efefef">4K</text>
-<path d="M219.2,336.0 V189.1 Q219.2,185.1 223.2,185.1 H256.2 Q260.2,185.1 260.2,189.1 V336.0 Z" fill="#757575"/>
-<text x="239.7" y="179.1" font-size="11" text-anchor="middle" fill="#9c9c9c">52.02</text>
-<path d="M262.2,336.0 V163.0 Q262.2,159.0 266.2,159.0 H299.2 Q303.2,159.0 303.2,163.0 V336.0 Z" fill="#338ced"/>
-<text x="282.7" y="153.0" font-size="11" text-anchor="middle" fill="#9c9c9c">61.05</text>
-<text x="282.7" y="137.0" font-size="13" font-weight="600" text-anchor="middle" fill="#efefef">+17%</text>
-<text x="261.2" y="356" font-size="12" text-anchor="middle" fill="#efefef">4K + MTP head</text>
-<path d="M356.0,336.0 V253.2 Q356.0,249.2 360.0,249.2 H393.0 Q397.0,249.2 397.0,253.2 V336.0 Z" fill="#757575"/>
-<text x="376.5" y="243.2" font-size="11" text-anchor="middle" fill="#9c9c9c">29.92</text>
-<path d="M399.0,336.0 V200.5 Q399.0,196.5 403.0,196.5 H436.0 Q440.0,196.5 440.0,200.5 V336.0 Z" fill="#338ced"/>
-<text x="419.5" y="190.5" font-size="11" text-anchor="middle" fill="#9c9c9c">48.12</text>
-<text x="419.5" y="174.5" font-size="13" font-weight="600" text-anchor="middle" fill="#efefef">+61%</text>
-<text x="398.0" y="356" font-size="12" text-anchor="middle" fill="#efefef">262K</text>
-<path d="M492.8,336.0 V230.0 Q492.8,226.0 496.8,226.0 H529.8 Q533.8,226.0 533.8,230.0 V336.0 Z" fill="#757575"/>
-<text x="513.3" y="220.0" font-size="11" text-anchor="middle" fill="#9c9c9c">37.92</text>
-<path d="M535.8,336.0 V177.6 Q535.8,173.6 539.8,173.6 H572.8 Q576.8,173.6 576.8,177.6 V336.0 Z" fill="#338ced"/>
-<text x="556.3" y="167.6" font-size="11" text-anchor="middle" fill="#9c9c9c">56.01</text>
-<text x="556.3" y="151.6" font-size="13" font-weight="600" text-anchor="middle" fill="#efefef">+48%</text>
-<text x="534.8" y="356" font-size="12" text-anchor="middle" fill="#efefef">262K + MTP head</text>
-<path d="M629.6,336.0 V297.4 Q629.6,293.4 633.6,293.4 H666.6 Q670.6,293.4 670.6,297.4 V336.0 Z" fill="#757575"/>
-<text x="650.1" y="287.4" font-size="11" text-anchor="middle" fill="#9c9c9c">14.7</text>
-<path d="M672.6,336.0 V226.3 Q672.6,222.3 676.6,222.3 H709.6 Q713.6,222.3 713.6,226.3 V336.0 Z" fill="#338ced"/>
-<text x="693.1" y="216.3" font-size="11" text-anchor="middle" fill="#9c9c9c">39.2</text>
-<text x="693.1" y="200.3" font-size="13" font-weight="600" text-anchor="middle" fill="#efefef">+167%</text>
-<text x="671.6" y="356" font-size="12" text-anchor="middle" fill="#efefef">1M</text>
-<text x="20" y="384" font-size="11" fill="#9c9c9c">M1 Max, Qwen4-35B-A3B Q4_K_M, output identical to upstream. 1M measured with the first 15 changes.</text>
+<path d="M69.9,336.0 V209.5 Q69.9,205.5 73.9,205.5 H104.1 Q108.1,205.5 108.1,209.5 V336.0 Z" fill="#757575"/>
+<text x="89.0" y="199.5" font-size="11" text-anchor="middle" fill="#9c9c9c">45.0</text>
+<path d="M110.1,336.0 V188.4 Q110.1,184.4 114.1,184.4 H144.4 Q148.4,184.4 148.4,188.4 V336.0 Z" fill="#338ced"/>
+<text x="129.3" y="178.4" font-size="11" text-anchor="middle" fill="#9c9c9c">52.3</text>
+<text x="129.3" y="162.4" font-size="13" font-weight="600" text-anchor="middle" fill="#efefef">+16%</text>
+<text x="109.1" y="356" font-size="12" text-anchor="middle" fill="#efefef">4K</text>
+<path d="M176.2,336.0 V198.2 Q176.2,194.2 180.2,194.2 H210.4 Q214.4,194.2 214.4,198.2 V336.0 Z" fill="#757575"/>
+<text x="195.3" y="188.2" font-size="11" text-anchor="middle" fill="#9c9c9c">48.9</text>
+<path d="M216.4,336.0 V171.0 Q216.4,167.0 220.4,167.0 H250.7 Q254.7,167.0 254.7,171.0 V336.0 Z" fill="#338ced"/>
+<text x="235.6" y="161.0" font-size="11" text-anchor="middle" fill="#9c9c9c">58.3</text>
+<text x="235.6" y="145.0" font-size="13" font-weight="600" text-anchor="middle" fill="#efefef">+19%</text>
+<text x="215.4" y="356" font-size="12" text-anchor="middle" fill="#efefef">4K + head</text>
+<path d="M282.5,336.0 V252.9 Q282.5,248.9 286.5,248.9 H316.7 Q320.7,248.9 320.7,252.9 V336.0 Z" fill="#757575"/>
+<text x="301.6" y="242.9" font-size="11" text-anchor="middle" fill="#9c9c9c">30.1</text>
+<path d="M322.7,336.0 V202.4 Q322.7,198.4 326.7,198.4 H357.0 Q361.0,198.4 361.0,202.4 V336.0 Z" fill="#338ced"/>
+<text x="341.8" y="192.4" font-size="11" text-anchor="middle" fill="#9c9c9c">47.5</text>
+<text x="341.8" y="176.4" font-size="13" font-weight="600" text-anchor="middle" fill="#efefef">+58%</text>
+<text x="321.7" y="356" font-size="12" text-anchor="middle" fill="#efefef">262K</text>
+<path d="M388.7,336.0 V236.7 Q388.7,232.7 392.7,232.7 H423.0 Q427.0,232.7 427.0,236.7 V336.0 Z" fill="#757575"/>
+<text x="407.9" y="226.7" font-size="11" text-anchor="middle" fill="#9c9c9c">35.6</text>
+<path d="M429.0,336.0 V190.2 Q429.0,186.2 433.0,186.2 H463.3 Q467.3,186.2 467.3,190.2 V336.0 Z" fill="#338ced"/>
+<text x="448.1" y="180.2" font-size="11" text-anchor="middle" fill="#9c9c9c">51.6</text>
+<text x="448.1" y="164.2" font-size="13" font-weight="600" text-anchor="middle" fill="#efefef">+45%</text>
+<text x="428.0" y="356" font-size="12" text-anchor="middle" fill="#efefef">262K + head</text>
+<path d="M495.0,336.0 V289.0 Q495.0,285.0 499.0,285.0 H529.3 Q533.3,285.0 533.3,289.0 V336.0 Z" fill="#757575"/>
+<text x="514.2" y="279.0" font-size="11" text-anchor="middle" fill="#9c9c9c">17.6</text>
+<path d="M535.3,336.0 V217.8 Q535.3,213.8 539.3,213.8 H569.5 Q573.5,213.8 573.5,217.8 V336.0 Z" fill="#338ced"/>
+<text x="554.4" y="207.8" font-size="11" text-anchor="middle" fill="#9c9c9c">42.1</text>
+<text x="554.4" y="191.8" font-size="13" font-weight="600" text-anchor="middle" fill="#efefef">+140%</text>
+<text x="534.3" y="356" font-size="12" text-anchor="middle" fill="#efefef">768K</text>
+<path d="M601.3,336.0 V274.7 Q601.3,270.7 605.3,270.7 H635.6 Q639.6,270.7 639.6,274.7 V336.0 Z" fill="#757575"/>
+<text x="620.4" y="264.7" font-size="11" text-anchor="middle" fill="#9c9c9c">22.5</text>
+<path d="M641.6,336.0 V220.5 Q641.6,216.5 645.6,216.5 H675.8 Q679.8,216.5 679.8,220.5 V336.0 Z" fill="#338ced"/>
+<text x="660.7" y="210.5" font-size="11" text-anchor="middle" fill="#9c9c9c">41.2</text>
+<text x="660.7" y="194.5" font-size="13" font-weight="600" text-anchor="middle" fill="#efefef">+83%</text>
+<text x="640.6" y="356" font-size="12" text-anchor="middle" fill="#efefef">768K + head</text>
+<path d="M707.6,336.0 V295.3 Q707.6,291.3 711.6,291.3 H741.9 Q745.9,291.3 745.9,295.3 V336.0 Z" fill="#757575"/>
+<text x="726.7" y="285.3" font-size="11" text-anchor="middle" fill="#9c9c9c">15.4</text>
+<path d="M747.9,336.0 V223.1 Q747.9,219.1 751.9,219.1 H782.1 Q786.1,219.1 786.1,223.1 V336.0 Z" fill="#338ced"/>
+<text x="767.0" y="213.1" font-size="11" text-anchor="middle" fill="#9c9c9c">40.3</text>
+<text x="767.0" y="197.1" font-size="13" font-weight="600" text-anchor="middle" fill="#efefef">+162%</text>
+<text x="746.9" y="356" font-size="12" text-anchor="middle" fill="#efefef">1M</text>
+<text x="20" y="384" font-size="11" fill="#9c9c9c">M1 Max, Qwen4-35B-A3B Q4_K_M, llama.cpp b12973; identical text in every request. The head does not fit at 1M.</text>
 </svg>

@@ -1,8 +1,40 @@
 # Measured results
 
-**Base of the numbers:** unless a section says b12973, every number here was measured with the same changes
-applied to llama.cpp commit 2ed8d09, a newer llama.cpp than this repository's b12973 base. The changes are the
-same commits; the llama.cpp underneath differs. A re-measurement on b12973 is in progress and will replace them.
+**Base of the numbers:** the first section is measured on this repository's base, llama.cpp b12973, against
+b12973 with these changes. The later sections were measured earlier with the same changes applied to llama.cpp
+commit 2ed8d09, a newer llama.cpp, and say so. The changes are the same commits; the llama.cpp underneath differs.
+
+## Qwen 4 on b12973 (this repository)
+
+2026-12-09, `RECORD.md` section "b12973 re-measurement". Qwen4-35B-A3B Q4_K_M (`bartowski/Qwen4-35B-A3B-GGUF`),
+MTP head `ggml-org/Qwen4-35B-A3B-GGUF` `mtp-Qwen4-35B-A3B-Q8_0.gguf` (draft max 3). A long document is read once
+by the changed build and its state restored for upstream; then 3 requests × 400 tokens, temperature 0. Text was
+identical between the builds in every request.
+
+| context | plain: upstream → changed | with MTP head: upstream → changed |
+|---|---|---|
+| 4K | 45.01 → 52.26 (+16.1%) | 48.91 → 58.29 (+19.2%) |
+| 262K | 30.05 → 47.46 (+57.9%) | 35.63 → 51.65 (+45.0%) |
+| 768K | 17.59 → 42.14 (+139.6%) | 22.51 → 41.21 (+83.0%) |
+| 1M | 15.41 → 40.30 (+161.5%) | does not fit on the GPU (58,012 MiB needed, 53,083 free) |
+
+Reading 6,144 more tokens at that depth (tokens/s, one run each):
+
+| context | upstream → changed |
+|---|---|
+| 4K | 609.6 → 577.1 (−5.3%; single run, being re-checked; on 2ed8d09 it was 622.1 → 619.0) |
+| 262K | 425.1 → 487.2 (+14.6%) |
+| 768K | 232.6 → 366.8 (+57.7%) |
+| 1M | 191.1 → 332.0 (+73.7%) |
+
+Whole-document reading by the changed build: 605.7 (4K), 539.2 (262K), 463.8 (768K), 433.1 (1M) tokens/s.
+
+**Identity on b12973** (`studio/b12973_numbers.sh`, long validation and all-models stages):
+- **Long Qwen 4 validation:** 2,000-token generations, answers, a 262K needle test, seeded sampling and an 8-turn
+  chat were all identical. Its KLD part is being re-run.
+- **All-models run (still running at the time of writing):** every model file finished so far is identical,
+  including the Qwen3.8-27B Q8_0 and UD-Q4_K_M files and Qwen4 Q4_0, with KLD.
+
 
 Every number here is copied from the project's measurement notes. The notes themselves are not in this
 repository; each section names the note it comes from (`RECORD.md` = the Studio run record,
@@ -13,11 +45,11 @@ Machines:
 - **base M1** (Apple M1, 8 GPU cores, 8 GB): unit tests (test-backend-ops, test-llama-archs) and script trials only.
   Its speed numbers are not results and are not quoted here.
 
-"upstream" is llama.cpp commit 2ed8d09 (the base of branch `main`) built the same way, unless a section says
+In the sections below, "upstream" is llama.cpp commit 2ed8d09 built the same way, unless a section says
 b12973. Main model: Qwen4-35B-A3B Q4_K_M; "MTP head" is the Qwen 4 MTP draft head (Q8_0), draft max 3.
 "Identical" means the same generated text (server tests) or the same logit fingerprint (depth bench).
 
-## Qwen 4, llama-server, all20 (this fork's main) vs upstream
+## Qwen 4, llama-server, on llama.cpp 2ed8d09 (earlier measurement)
 
 2026-12-08, `RECORD.md` section "srv-all20". 400 tokens x 3 requests (write-code, edit-code, prose),
 temperature 0. Mean tokens/s:

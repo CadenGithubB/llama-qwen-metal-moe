@@ -5,36 +5,37 @@
 A fork of [llama.cpp](https://github.com/ggml-org/llama.cpp) with speed-only changes to its Apple Metal backend,
 built on llama.cpp **b12973**: the exact version that Ollama v0.40.21 runs. So it works both as a plain llama.cpp
 and as the engine inside Ollama.
-On an M1 Max, Qwen 4 35B-A3B generates **17-20% faster at short context, 48-61% faster at 262K, and 2.7x
-faster at 1M**. Reading long prompts gets faster too. Every test gave **bit-identical output** to upstream
-llama.cpp: the same text, logit fingerprints and KLD statistics. The model file is not changed, converted or
-re-quantized.
+On an M1 Max, Qwen 4 35B-A3B writes replies **16-19% faster at short context, 45-58% faster at 262K, 83-140%
+faster at 768K and 162% faster at 1M**, and reads long prompts 15-74% faster. Every test gave **bit-identical
+output** to upstream llama.cpp: the same text, logit fingerprints and KLD statistics. The model file is not
+changed, converted or re-quantized.
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/img/generating-dark.svg">
-    <img alt="Generating a reply, tokens per second, upstream vs this fork: 4K 44.65 vs 53.57; 4K with MTP head 52.02 vs 61.05; 262K 29.92 vs 48.12; 262K with MTP head 37.92 vs 56.01; 1M 14.7 vs 39.2" src="docs/img/generating-light.svg" width="760">
+    <img alt="Generating a reply, tokens per second, upstream vs this fork: 4K 45.0 vs 52.3; 4K with MTP head 48.9 vs 58.3; 262K 30.1 vs 47.5; 262K with head 35.6 vs 51.6; 768K 17.6 vs 42.1; 768K with head 22.5 vs 41.2; 1M 15.4 vs 40.3" src="docs/img/generating-light.svg" width="820">
   </picture>
 </p>
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/img/reading-dark.svg">
-    <img alt="Reading a prompt, tokens per second, upstream vs this fork: 4K 622.1 vs 619.0; 262K 426.6 vs 490.4; 1M 193.7 vs 321.7" src="docs/img/reading-light.svg" width="760">
+    <img alt="Reading a prompt, tokens per second, upstream vs this fork: 4K 609.6 vs 577.1; 262K 425.1 vs 487.2; 768K 232.6 vs 366.8; 1M 191.1 vs 332.0" src="docs/img/reading-light.svg" width="820">
   </picture>
 </p>
 
-<sub>Apple M1 Max (32 GPU cores, 64 GB), Qwen4-35B-A3B Q4_K_M. These charts were measured with the same changes
-on a newer llama.cpp (commit 2ed8d09); a re-measurement on this b12973 base is in progress. "Generating" is
-llama-server, 400 tokens × 3 requests at temperature 0; 1M was measured with the first 15 changes. "Reading" is
-6,144 new tokens read with a conversation of that length already in place, measured with the first 11 changes.
-Sources and every other number: [docs/RESULTS.md](docs/RESULTS.md).</sub>
+<sub>Apple M1 Max (32 GPU cores, 64 GB), Qwen4-35B-A3B Q4_K_M, llama.cpp b12973 against b12973 with these changes,
+December 2026. "Generating" is llama-server, 400 tokens × 3 requests at temperature 0, identical text in every
+request; "head" is the Qwen 4 MTP draft head, which does not fit next to a 1M context on 64 GB. "Reading" is 6,144
+new tokens read with a conversation of that length already in place, one run each. The 4K reading result (−5%) is
+being re-checked: on an earlier llama.cpp the same changes measured no difference there. Sources and every other
+number: [docs/RESULTS.md](docs/RESULTS.md).</sub>
 
 ## What gets faster
 
 | Model | Change in generation speed |
 |---|---|
-| Qwen 4 35B-A3B (Q4_K_M, unsloth UD-Q4_K_M) | **+12% to +20%** at 4K, **+48% to +61%** at 262K, **+167%** at 1M |
+| Qwen 4 35B-A3B Q4_K_M | **+16% to +19%** at 4K, **+45% to +58%** at 262K, **+83% to +140%** at 768K, **+162%** at 1M |
 | qwopus3.6-coder 35B-A3B (Qwen 3.6 MoE) | **+14%** at 4K, **+8%** at 64K |
 | Qwen3-30B-A3B | +5% |
 | Qwen3.8-27B, gemma-4-26B-A4B, gpt-oss-20b, Inkling-2-Mini | +1% to +3% |
@@ -50,9 +51,13 @@ sparse attention. A few changes (command-buffer size, expert kernels, the sample
 - **An off switch for every change:** an environment variable restores the original llama.cpp code path. Each
   change also has a `*_VERIFY` self-check that runs both paths and reports any bit difference. The switches are
   listed in [docs/CHANGES.md](docs/CHANGES.md).
-- **Checked on 8 models, 314 comparisons, 0 differences:**
-  - 2,000-token generations, answers, seeded sampling, 8-turn chats and KLD on every model;
-  - a 262K-token needle test and the MTP draft head on Qwen 4.
+- **Checked on many models, 0 differences:**
+  - **On this b12973 base:** every Qwen 4 speed request above; a long Qwen 4 validation (2,000-token generations,
+    answers, a 262K-token needle test, seeded sampling, 8-turn chat); and an identity run over 15 model files,
+    every one finished so far identical (still running).
+  - **On the same changes over llama.cpp 2ed8d09:** 8 models, 314 comparisons, KLD statistics included.
+  - **What's compared:** 2,000-token generations, answers, seeded sampling, 8-turn chats and KLD on every model,
+    plus the MTP draft head on Qwen 4.
 
 ## Quick start
 
@@ -103,9 +108,9 @@ generated text. It is written so that an AI assistant can review every file and 
   kernel layout, the top-k width limits. Each can be switched off.
 - Speeds for models other than Qwen 4 and qwopus come from single runs of the identity check, so the small
   differences are within noise.
-- The charts and most numbers were measured on the same changes applied to a newer llama.cpp (2ed8d09). The
-  b12973 numbers are being re-measured. 1M was measured with an earlier stage, and the MTP head does not fit at 1M
-  on a 64 GB Mac.
+- The Qwen 4 charts and table are measured on this repository's b12973 base. Some other numbers in
+  docs/RESULTS.md (other models, the per-change effects) come from the same changes on a newer llama.cpp
+  (2ed8d09), and are labeled so. The MTP head does not fit next to a 1M context on a 64 GB Mac.
 - Metal compiles shaders per machine, so the `*_VERIFY` switches exist to re-check bit identity on your own
   hardware.
 - This is an independent fork. It is not affiliated with or endorsed by the llama.cpp, Ollama or Qwen projects.
