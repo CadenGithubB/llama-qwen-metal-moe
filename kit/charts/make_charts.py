@@ -9,7 +9,7 @@ Machine: Apple M1 Max (32 GPU cores, 64 GB). Model: Qwen4-35B-A3B Q4_K_M. Tokens
 import os
 
 READING = {
-    "title": "Reading a prompt",
+    "title": "Reading a prompt: Q4_K_M (bartowski)",
     "subtitle": "Tokens per second read with this much conversation already in place (higher is better)",
     "groups": [
         # label, upstream b12973, b12973 + changes (6144 more tokens read at that depth, one run each, 2026-12-09)
@@ -26,7 +26,7 @@ READING = {
 }
 
 GENERATING = {
-    "title": "Generating a reply",
+    "title": "Generating a reply: Q4_K_M (bartowski)",
     "subtitle": "Tokens per second written by llama-server (higher is better)",
     # context, then (run, upstream b12973, b12973 + changes): mean of 3 requests x 400 tokens, temperature 0, 2026-12-09
     "contexts": [
@@ -50,7 +50,7 @@ FONT = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-se
 
 
 TILES = {
-    "title": "Qwen 4 35B-A3B on an M1 Max: unmodified llama.cpp b12973 → this fork",
+    "title": "Qwen 4 35B-A3B Q4_K_M (bartowski), M1 Max: unmodified b12973 → this fork",
     "rows": [
         ("Writing a reply, no MTP head", [
             ("4K context", 45.01, 52.26),
@@ -335,11 +335,58 @@ def chart_others(spec, theme):
     o.append('</svg>')
     return "\n".join(o) + "\n"
 
+
+# Unsloth UD-Q4_K_M: same method as Q4_K_M, run 2026-12-09 (RECORD.md "b12973 depth run, Unsloth")
+UD_GENERATING = dict(GENERATING)
+UD_GENERATING.update({
+    "title": "Generating a reply: UD-Q4_K_M (Unsloth)",
+    "contexts": [
+        ("4K context", [("plain", 42.30, 49.09), ("+ MTP head", 47.06, 50.36)]),
+        ("262K context", [("plain", 28.72, 44.92), ("+ MTP head", 35.75, 46.42)]),
+        ("768K context", [("plain", 17.32, 39.73), ("+ MTP head", 22.30, 38.28)]),
+        ("1M context", [("plain", 15.19, 38.00)]),
+    ],
+    "note": "M1 Max 64 GB, Qwen4-35B-A3B UD-Q4_K_M, llama.cpp b12973; identical text. 1M + head needs about 56 GB with an f16 context cache: no fit.",
+})
+UD_READING = dict(READING)
+UD_READING.update({
+    "title": "Reading a prompt: UD-Q4_K_M (Unsloth)",
+    "contexts": [
+        ("262K context", [("", 414.8, 496.7)]),
+        ("768K context", [("", 230.2, 364.0)]),
+        ("1M context", [("", 189.3, 327.0)]),
+    ],
+    "note": "M1 Max, Qwen4-35B-A3B UD-Q4_K_M, llama.cpp b12973, one run each. At short context reading is unchanged (see README).",
+})
+UD_TILES = {
+    "title": "Qwen 4 35B-A3B UD-Q4_K_M (Unsloth), M1 Max: unmodified b12973 → this fork",
+    "rows": [
+        ("Writing a reply, no MTP head", [
+            ("4K context", 42.30, 49.09),
+            ("262K context", 28.72, 44.92),
+            ("768K context", 17.32, 39.73),
+            ("1M context", 15.19, 38.00),
+        ], "ms"),
+        ("Writing a reply, with the MTP head (1M + head does not fit: about 56 GB with an f16 context cache on 64 GB)", [
+            ("4K context", 47.06, 50.36),
+            ("262K context", 35.75, 46.42),
+            ("768K context", 22.30, 38.28),
+        ], "ms"),
+        ("Reading a prompt (6,144 tokens with this much context already in place)", [
+            ("262K context", 414.8, 496.7),
+            ("768K context", 230.2, 364.0),
+            ("1M context", 189.3, 327.0),
+        ], ""),
+    ],
+    "note": "UD-Q4_K_M, same model file, identical text in every request. Tokens per second; one run each (generation: mean of 3 requests x 400 tokens).",
+}
+
 def main():
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     out = os.path.join(root, "docs", "img")
     os.makedirs(out, exist_ok=True)
-    for name, spec, draw in (("reading", READING, chart_grouped), ("generating", GENERATING, chart_grouped)):
+    for name, spec, draw in (("reading", READING, chart_grouped), ("generating", GENERATING, chart_grouped),
+                             ("reading-ud", UD_READING, chart_grouped), ("generating-ud", UD_GENERATING, chart_grouped)):
         for theme in THEMES:
             p = os.path.join(out, f"{name}-{theme}.svg")
             with open(p, "w") as fh:
@@ -351,11 +398,12 @@ def main():
             with open(p, "w") as fh:
                 fh.write(draw(spec, theme))
             print(p)
-    for theme in THEMES:
-        p = os.path.join(out, f"summary-{theme}.svg")
-        with open(p, "w") as fh:
-            fh.write(tiles(TILES, theme))
-        print(p)
+    for name, spec in (("summary", TILES), ("summary-ud", UD_TILES)):
+        for theme in THEMES:
+            p = os.path.join(out, f"{name}-{theme}.svg")
+            with open(p, "w") as fh:
+                fh.write(tiles(spec, theme))
+            print(p)
 
 
 if __name__ == "__main__":

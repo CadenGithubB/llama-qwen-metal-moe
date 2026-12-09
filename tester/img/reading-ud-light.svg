@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 430" width="820" height="430" role="img" aria-labelledby="t d" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+<title id="t">Reading a prompt: UD-Q4_K_M (Unsloth): upstream llama.cpp vs llama-qwen-metal-moe</title>
+<desc id="d">262K context : upstream 414.8, this fork 496.7 tokens per second; 768K context : upstream 230.2, this fork 364.0 tokens per second; 1M context : upstream 189.3, this fork 327.0 tokens per second</desc>
+<rect width="820" height="430" rx="8" fill="#ffffff"/>
+<text x="20" y="34" font-size="20" font-weight="600" fill="#191919">Reading a prompt: UD-Q4_K_M (Unsloth)</text>
+<text x="20" y="58" font-size="13" fill="#666666">Tokens per second read with this much conversation already in place (higher is better)</text>
+<rect x="20" y="70" width="12" height="12" rx="2" fill="#8a8a8a"/>
+<text x="38" y="80" font-size="13" fill="#666666">upstream llama.cpp</text>
+<rect x="191.6" y="70" width="12" height="12" rx="2" fill="#257de0"/>
+<text x="209.6" y="80" font-size="13" fill="#666666">llama-qwen-metal-moe</text>
+<rect x="56.0" y="98" width="238.7" height="302" rx="6" fill="#f4f4f4"/>
+<rect x="308.7" y="98" width="238.7" height="302" rx="6" fill="#f4f4f4"/>
+<rect x="561.3" y="98" width="238.7" height="302" rx="6" fill="#f4f4f4"/>
+<line x1="56" x2="800" y1="338.0" y2="338.0" stroke="#c2c2c2" stroke-width="1"/>
+<text x="48" y="342.0" font-size="11" text-anchor="end" fill="#666666">0</text>
+<line x1="56" x2="800" y1="299.0" y2="299.0" stroke="#e7e7e7" stroke-width="1"/>
+<text x="48" y="303.0" font-size="11" text-anchor="end" fill="#666666">100</text>
+<line x1="56" x2="800" y1="260.0" y2="260.0" stroke="#e7e7e7" stroke-width="1"/>
+<text x="48" y="264.0" font-size="11" text-anchor="end" fill="#666666">200</text>
+<line x1="56" x2="800" y1="221.0" y2="221.0" stroke="#e7e7e7" stroke-width="1"/>
+<text x="48" y="225.0" font-size="11" text-anchor="end" fill="#666666">300</text>
+<line x1="56" x2="800" y1="182.0" y2="182.0" stroke="#e7e7e7" stroke-width="1"/>
+<text x="48" y="186.0" font-size="11" text-anchor="end" fill="#666666">400</text>
+<line x1="56" x2="800" y1="143.0" y2="143.0" stroke="#e7e7e7" stroke-width="1"/>
+<text x="48" y="147.0" font-size="11" text-anchor="end" fill="#666666">500</text>
+<line x1="56" x2="800" y1="104.0" y2="104.0" stroke="#e7e7e7" stroke-width="1"/>
+<text x="48" y="108.0" font-size="11" text-anchor="end" fill="#666666">600</text>
+<path d="M70.0,338.0 V180.2 Q70.0,176.2 74.0,176.2 H170.3 Q174.3,176.2 174.3,180.2 V338.0 Z" fill="#8a8a8a"/>
+<text x="122.2" y="170.2" font-size="11" text-anchor="middle" fill="#666666">414.8</text>
+<path d="M176.3,338.0 V148.3 Q176.3,144.3 180.3,144.3 H276.7 Q280.7,144.3 280.7,148.3 V338.0 Z" fill="#257de0"/>
+<text x="228.5" y="138.3" font-size="11" text-anchor="middle" fill="#666666">496.7</text>
+<text x="228.5" y="122.3" font-size="13" font-weight="600" text-anchor="middle" fill="#191919">+20%</text>
+<text x="175.3" y="356" font-size="11" text-anchor="middle" fill="#666666"></text>
+<text x="175.3" y="382" font-size="13" font-weight="600" text-anchor="middle" fill="#191919">262K context</text>
+<path d="M322.7,338.0 V252.2 Q322.7,248.2 326.7,248.2 H423.0 Q427.0,248.2 427.0,252.2 V338.0 Z" fill="#8a8a8a"/>
+<text x="374.8" y="242.2" font-size="11" text-anchor="middle" fill="#666666">230.2</text>
+<path d="M429.0,338.0 V200.0 Q429.0,196.0 433.0,196.0 H529.3 Q533.3,196.0 533.3,200.0 V338.0 Z" fill="#257de0"/>
+<text x="481.2" y="190.0" font-size="11" text-anchor="middle" fill="#666666">364.0</text>
+<text x="481.2" y="174.0" font-size="13" font-weight="600" text-anchor="middle" fill="#191919">+58%</text>
+<text x="428.0" y="356" font-size="11" text-anchor="middle" fill="#666666"></text>
+<text x="428.0" y="382" font-size="13" font-weight="600" text-anchor="middle" fill="#191919">768K context</text>
+<path d="M575.3,338.0 V268.2 Q575.3,264.2 579.3,264.2 H675.7 Q679.7,264.2 679.7,268.2 V338.0 Z" fill="#8a8a8a"/>
+<text x="627.5" y="258.2" font-size="11" text-anchor="middle" fill="#666666">189.3</text>
+<path d="M681.7,338.0 V214.5 Q681.7,210.5 685.7,210.5 H782.0 Q786.0,210.5 786.0,214.5 V338.0 Z" fill="#257de0"/>
+<text x="733.8" y="204.5" font-size="11" text-anchor="middle" fill="#666666">327.0</text>
+<text x="733.8" y="188.5" font-size="13" font-weight="600" text-anchor="middle" fill="#191919">+73%</text>
+<text x="680.7" y="356" font-size="11" text-anchor="middle" fill="#666666"></text>
+<text x="680.7" y="382" font-size="13" font-weight="600" text-anchor="middle" fill="#191919">1M context</text>
+<text x="20" y="416" font-size="11" fill="#666666">M1 Max, Qwen4-35B-A3B UD-Q4_K_M, llama.cpp b12973, one run each. At short context reading is unchanged (see README).</text>
+</svg>

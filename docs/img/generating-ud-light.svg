@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 430" width="820" height="430" role="img" aria-labelledby="t d" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+<title id="t">Generating a reply: UD-Q4_K_M (Unsloth): upstream llama.cpp vs llama-qwen-metal-moe</title>
+<desc id="d">4K context plain: upstream 42.3, this fork 49.09 tokens per second; 4K context + MTP head: upstream 47.06, this fork 50.36 tokens per second; 262K context plain: upstream 28.72, this fork 44.92 tokens per second; 262K context + MTP head: upstream 35.75, this fork 46.42 tokens per second; 768K context plain: upstream 17.32, this fork 39.73 tokens per second; 768K context + MTP head: upstream 22.3, this fork 38.28 tokens per second; 1M context plain: upstream 15.19, this fork 38.0 tokens per second</desc>
+<rect width="820" height="430" rx="8" fill="#ffffff"/>
+<text x="20" y="34" font-size="20" font-weight="600" fill="#191919">Generating a reply: UD-Q4_K_M (Unsloth)</text>
+<text x="20" y="58" font-size="13" fill="#666666">Tokens per second written by llama-server (higher is better)</text>
+<rect x="20" y="70" width="12" height="12" rx="2" fill="#8a8a8a"/>
+<text x="38" y="80" font-size="13" fill="#666666">upstream llama.cpp</text>
+<rect x="191.6" y="70" width="12" height="12" rx="2" fill="#257de0"/>
+<text x="209.6" y="80" font-size="13" fill="#666666">llama-qwen-metal-moe</text>
+<rect x="56.0" y="98" width="199.1" height="302" rx="6" fill="#f4f4f4"/>
+<rect x="269.1" y="98" width="199.1" height="302" rx="6" fill="#f4f4f4"/>
+<rect x="482.3" y="98" width="199.1" height="302" rx="6" fill="#f4f4f4"/>
+<rect x="695.4" y="98" width="104.6" height="302" rx="6" fill="#f4f4f4"/>
+<line x1="56" x2="800" y1="338.0" y2="338.0" stroke="#c2c2c2" stroke-width="1"/>
+<text x="48" y="342.0" font-size="11" text-anchor="end" fill="#666666">0</text>
+<line x1="56" x2="800" y1="299.0" y2="299.0" stroke="#e7e7e7" stroke-width="1"/>
+<text x="48" y="303.0" font-size="11" text-anchor="end" fill="#666666">10</text>
+<line x1="56" x2="800" y1="260.0" y2="260.0" stroke="#e7e7e7" stroke-width="1"/>
+<text x="48" y="264.0" font-size="11" text-anchor="end" fill="#666666">20</text>
+<line x1="56" x2="800" y1="221.0" y2="221.0" stroke="#e7e7e7" stroke-width="1"/>
+<text x="48" y="225.0" font-size="11" text-anchor="end" fill="#666666">30</text>
+<line x1="56" x2="800" y1="182.0" y2="182.0" stroke="#e7e7e7" stroke-width="1"/>
+<text x="48" y="186.0" font-size="11" text-anchor="end" fill="#666666">40</text>
+<line x1="56" x2="800" y1="143.0" y2="143.0" stroke="#e7e7e7" stroke-width="1"/>
+<text x="48" y="147.0" font-size="11" text-anchor="end" fill="#666666">50</text>
+<line x1="56" x2="800" y1="104.0" y2="104.0" stroke="#e7e7e7" stroke-width="1"/>
+<text x="48" y="108.0" font-size="11" text-anchor="end" fill="#666666">60</text>
+<path d="M70.0,338.0 V177.0 Q70.0,173.0 74.0,173.0 H103.3 Q107.3,173.0 107.3,177.0 V338.0 Z" fill="#8a8a8a"/>
+<text x="88.6" y="167.0" font-size="11" text-anchor="middle" fill="#666666">42.3</text>
+<path d="M109.3,338.0 V150.5 Q109.3,146.5 113.3,146.5 H142.6 Q146.6,146.5 146.6,150.5 V338.0 Z" fill="#257de0"/>
+<text x="127.9" y="140.5" font-size="11" text-anchor="middle" fill="#666666">49.1</text>
+<text x="127.9" y="124.5" font-size="13" font-weight="600" text-anchor="middle" fill="#191919">+16%</text>
+<text x="108.3" y="356" font-size="11" text-anchor="middle" fill="#666666">plain</text>
+<path d="M164.6,338.0 V158.5 Q164.6,154.5 168.6,154.5 H197.9 Q201.9,154.5 201.9,158.5 V338.0 Z" fill="#8a8a8a"/>
+<text x="183.2" y="148.5" font-size="11" text-anchor="middle" fill="#666666">47.1</text>
+<path d="M203.9,338.0 V145.6 Q203.9,141.6 207.9,141.6 H237.1 Q241.1,141.6 241.1,145.6 V338.0 Z" fill="#257de0"/>
+<text x="222.5" y="135.6" font-size="11" text-anchor="middle" fill="#666666">50.4</text>
+<text x="222.5" y="119.6" font-size="13" font-weight="600" text-anchor="middle" fill="#191919">+7%</text>
+<text x="202.9" y="356" font-size="11" text-anchor="middle" fill="#666666">+ MTP head</text>
+<text x="155.6" y="382" font-size="13" font-weight="600" text-anchor="middle" fill="#191919">4K context</text>
+<path d="M283.1,338.0 V230.0 Q283.1,226.0 287.1,226.0 H316.4 Q320.4,226.0 320.4,230.0 V338.0 Z" fill="#8a8a8a"/>
+<text x="301.8" y="220.0" font-size="11" text-anchor="middle" fill="#666666">28.7</text>
+<path d="M322.4,338.0 V166.8 Q322.4,162.8 326.4,162.8 H355.7 Q359.7,162.8 359.7,166.8 V338.0 Z" fill="#257de0"/>
+<text x="341.1" y="156.8" font-size="11" text-anchor="middle" fill="#666666">44.9</text>
+<text x="341.1" y="140.8" font-size="13" font-weight="600" text-anchor="middle" fill="#191919">+56%</text>
+<text x="321.4" y="356" font-size="11" text-anchor="middle" fill="#666666">plain</text>
+<path d="M377.7,338.0 V202.6 Q377.7,198.6 381.7,198.6 H411.0 Q415.0,198.6 415.0,202.6 V338.0 Z" fill="#8a8a8a"/>
+<text x="396.4" y="192.6" font-size="11" text-anchor="middle" fill="#666666">35.8</text>
+<path d="M417.0,338.0 V161.0 Q417.0,157.0 421.0,157.0 H450.3 Q454.3,157.0 454.3,161.0 V338.0 Z" fill="#257de0"/>
+<text x="435.6" y="151.0" font-size="11" text-anchor="middle" fill="#666666">46.4</text>
+<text x="435.6" y="135.0" font-size="13" font-weight="600" text-anchor="middle" fill="#191919">+30%</text>
+<text x="416.0" y="356" font-size="11" text-anchor="middle" fill="#666666">+ MTP head</text>
+<text x="368.7" y="382" font-size="13" font-weight="600" text-anchor="middle" fill="#191919">262K context</text>
+<path d="M496.3,338.0 V274.5 Q496.3,270.5 500.3,270.5 H529.6 Q533.6,270.5 533.6,274.5 V338.0 Z" fill="#8a8a8a"/>
+<text x="514.9" y="264.5" font-size="11" text-anchor="middle" fill="#666666">17.3</text>
+<path d="M535.6,338.0 V187.1 Q535.6,183.1 539.6,183.1 H568.9 Q572.9,183.1 572.9,187.1 V338.0 Z" fill="#257de0"/>
+<text x="554.2" y="177.1" font-size="11" text-anchor="middle" fill="#666666">39.7</text>
+<text x="554.2" y="161.1" font-size="13" font-weight="600" text-anchor="middle" fill="#191919">+129%</text>
+<text x="534.6" y="356" font-size="11" text-anchor="middle" fill="#666666">plain</text>
+<path d="M590.9,338.0 V255.0 Q590.9,251.0 594.9,251.0 H624.1 Q628.1,251.0 628.1,255.0 V338.0 Z" fill="#8a8a8a"/>
+<text x="609.5" y="245.0" font-size="11" text-anchor="middle" fill="#666666">22.3</text>
+<path d="M630.1,338.0 V192.7 Q630.1,188.7 634.1,188.7 H663.4 Q667.4,188.7 667.4,192.7 V338.0 Z" fill="#257de0"/>
+<text x="648.8" y="182.7" font-size="11" text-anchor="middle" fill="#666666">38.3</text>
+<text x="648.8" y="166.7" font-size="13" font-weight="600" text-anchor="middle" fill="#191919">+72%</text>
+<text x="629.1" y="356" font-size="11" text-anchor="middle" fill="#666666">+ MTP head</text>
+<text x="581.9" y="382" font-size="13" font-weight="600" text-anchor="middle" fill="#191919">768K context</text>
+<path d="M709.4,338.0 V282.8 Q709.4,278.8 713.4,278.8 H742.7 Q746.7,278.8 746.7,282.8 V338.0 Z" fill="#8a8a8a"/>
+<text x="728.1" y="272.8" font-size="11" text-anchor="middle" fill="#666666">15.2</text>
+<path d="M748.7,338.0 V193.8 Q748.7,189.8 752.7,189.8 H782.0 Q786.0,189.8 786.0,193.8 V338.0 Z" fill="#257de0"/>
+<text x="767.4" y="183.8" font-size="11" text-anchor="middle" fill="#666666">38.0</text>
+<text x="767.4" y="167.8" font-size="13" font-weight="600" text-anchor="middle" fill="#191919">+150%</text>
+<text x="747.7" y="356" font-size="11" text-anchor="middle" fill="#666666">plain</text>
+<text x="747.7" y="382" font-size="13" font-weight="600" text-anchor="middle" fill="#191919">1M context</text>
+<text x="20" y="416" font-size="11" fill="#666666">M1 Max 64 GB, Qwen4-35B-A3B UD-Q4_K_M, llama.cpp b12973; identical text. 1M + head needs about 56 GB with an f16 context cache: no fit.</text>
+</svg>

@@ -12,6 +12,12 @@
 
 ![Reading a prompt, by context](img/reading-light.svg)
 
+![Unsloth UD-Q4_K_M: summary](img/summary-ud-light.svg)
+
+![Unsloth UD-Q4_K_M: generating a reply, by context](img/generating-ud-light.svg)
+
+![Unsloth UD-Q4_K_M: reading a prompt, by context](img/reading-ud-light.svg)
+
 ![Qwen 4 quants: stock, MTP head and this fork, slowest to fastest](img/models-qwen4-light.svg)
 
 ![Other tested models](img/models-others-light.svg)
@@ -30,6 +36,17 @@ at every context length.
 | 262K | 30.1 → 47.5 (**+58%**) | 35.6 → 51.7 (**+45%**) |
 | 768K | 17.6 → 42.1 (**+140%**) | 22.5 → 41.2 (**+83%**) |
 | 1M | 15.4 → 40.3 (**+162%**) | does not fit: 1M + head needs about 58 GB with an f16 (unquantized) context cache; a 64 GB Mac gives the GPU about 53 GB |
+
+## Unsloth UD-Q4_K_M (tokens/s, same method, plain: stock -> modified; with MTP head: stock -> modified)
+
+| context | plain | with MTP head |
+|---|---|---|
+| 4K | 42.3 -> 49.1 (**+16%**) | 47.1 -> 50.4 (**+7%**) |
+| 262K | 28.7 -> 44.9 (**+56%**) | 35.8 -> 46.4 (**+30%**) |
+| 768K | 17.3 -> 39.7 (**+129%**) | 22.3 -> 38.3 (**+72%**) |
+| 1M | 15.2 -> 38.0 (**+150%**) | not run (needs about 56 GB with an f16 context cache) |
+
+Reading 6,144 more tokens: 262K 414.8 -> 496.7 (+20%), 768K 230.2 -> 364.0 (+58%), 1M 189.3 -> 327.0 (+73%).
 
 ## Reading a prompt (tokens/s, reading 6,144 more tokens with that much context already present)
 

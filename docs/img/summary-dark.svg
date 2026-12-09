@@ -1,8 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 490" width="820" height="490" role="img" aria-labelledby="t d" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
-<title id="t">Qwen 4 35B-A3B on an M1 Max: unmodified llama.cpp b12973 → this fork</title>
+<title id="t">Qwen 4 35B-A3B Q4_K_M (bartowski), M1 Max: unmodified b12973 → this fork</title>
 <desc id="d">Writing a reply, no MTP head: 4K context 45.01 to 52.26 tokens per second, 262K context 30.05 to 47.46 tokens per second, 768K context 17.59 to 42.14 tokens per second, 1M context 15.41 to 40.3 tokens per second; Writing a reply, with the MTP head (1M + head does not fit: 58 GB with an f16 context cache on 64 GB): 4K context 48.91 to 58.29 tokens per second, 262K context 35.63 to 51.65 tokens per second, 768K context 22.51 to 41.21 tokens per second; Reading a prompt (6,144 tokens with this much context already in place): 262K context 425.1 to 487.2 tokens per second, 768K context 232.6 to 366.8 tokens per second, 1M context 191.1 to 332.0 tokens per second</desc>
 <rect width="820" height="490" rx="8" fill="#191919"/>
-<text x="20" y="32" font-size="18" font-weight="600" fill="#efefef">Qwen 4 35B-A3B on an M1 Max: unmodified llama.cpp b12973 → this fork</text>
+<text x="20" y="32" font-size="18" font-weight="600" fill="#efefef">Qwen 4 35B-A3B Q4_K_M (bartowski), M1 Max: unmodified b12973 → this fork</text>
 <text x="20" y="70" font-size="14" font-weight="600" fill="#efefef">Writing a reply, no MTP head</text>
 <rect x="20.0" y="82" width="186.0" height="92" rx="8" fill="#242424"/>
 <text x="34.0" y="104" font-size="12" fill="#9c9c9c">4K context</text>

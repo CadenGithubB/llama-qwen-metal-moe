@@ -5,10 +5,12 @@
 A fork of [llama.cpp](https://github.com/ggml-org/llama.cpp) with speed-only changes to its Apple Metal backend,
 built on llama.cpp **b12973**: the exact version that Ollama v0.40.21 runs. So it works both as a plain llama.cpp
 and as the engine inside Ollama.
-On an M1 Max, Qwen 4 35B-A3B writes replies **16-19% faster at short context, 45-58% faster at 262K, 83-140%
-faster at 768K and 162% faster at 1M**, and reads long prompts 15-74% faster. Every test gave **bit-identical
-output** to upstream llama.cpp: the same text, logit fingerprints and KLD statistics. The model file is not
-changed, converted or re-quantized.
+On an M1 Max, Qwen 4 35B-A3B writes replies **16% faster at short context, 45-58% faster at 262K, 72-140% faster
+at 768K and 150-162% faster at 1M** (the range spans the two most common quants and with or without the MTP head),
+and reads long prompts 15-74% faster. Every test gave **bit-identical output** to upstream llama.cpp: the same
+text, logit fingerprints and KLD statistics. The model file is not changed, converted or re-quantized.
+
+### Qwen 4 35B-A3B Q4_K_M (bartowski)
 
 <p align="center">
   <picture>
@@ -31,14 +33,42 @@ changed, converted or re-quantized.
   </picture>
 </p>
 
-<sub>Apple M1 Max (32 GPU cores, 64 GB), Qwen4-35B-A3B Q4_K_M, llama.cpp b12973 against b12973 with these changes,
-December 2026. "Generating" is llama-server, 400 tokens × 3 requests at temperature 0, identical text in every
+<sub>Apple M1 Max (32 GPU cores, 64 GB), llama.cpp b12973 against b12973 with these changes, December 2026. "Generating" is llama-server, 400 tokens × 3 requests at temperature 0, identical text in every
 request; "head" is the Qwen 4 MTP draft head. There is no 1M + head bar: 1M context plus the MTP head needs about 58 GB of GPU memory with the context cache at full (f16, unquantized) precision: more than the ~53 GB a 64 GB Mac lets the GPU use by default. "Reading" is
 6,144 new tokens read with a conversation of that length already in place, one run each. At short context these
 changes leave reading speed unchanged (622.1 vs 619.0 t/s at 4K, interleaved, on an earlier llama.cpp). The single
 b12973 run at 4K read 609.6 vs 577.1 with the changed build always loading first, and the build that runs first
 after a model loads has read slower in earlier tests as well (about 680 vs 785 t/s), so that point is left out
 until a re-run settles it. Sources and every other number: [docs/RESULTS.md](docs/RESULTS.md).</sub>
+
+### Qwen 4 35B-A3B UD-Q4_K_M (Unsloth, the most-downloaded Qwen 4 quant)
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/img/summary-ud-dark.svg">
+    <img alt="Qwen 4 35B-A3B UD-Q4_K_M (Unsloth) on an M1 Max, unmodified b12973 to this fork. Writing a reply, no MTP head: 4K 42.3 to 49.1 tokens/s (16% faster), 262K 28.7 to 44.9 (56%), 768K 17.3 to 39.7 (129%), 1M 15.2 to 38.0 (150%). With the MTP head: 4K 47.1 to 50.4 (7%), 262K 35.8 to 46.4 (30%), 768K 22.3 to 38.3 (72%). Reading a prompt: 262K 414.8 to 496.7 (20%), 768K 230.2 to 364.0 (58%), 1M 189.3 to 327.0 (73%)." src="docs/img/summary-ud-light.svg" width="820">
+  </picture>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/img/generating-ud-dark.svg">
+    <img alt="Generating a reply with UD-Q4_K_M, tokens per second, upstream vs this fork: 4K 42.3 vs 49.1; 4K with MTP head 47.1 vs 50.4; 262K 28.7 vs 44.9; 262K with head 35.8 vs 46.4; 768K 17.3 vs 39.7; 768K with head 22.3 vs 38.3; 1M 15.2 vs 38.0" src="docs/img/generating-ud-light.svg" width="820">
+  </picture>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/img/reading-ud-dark.svg">
+    <img alt="Reading a prompt with UD-Q4_K_M, tokens per second, upstream vs this fork: 262K 414.8 vs 496.7; 768K 230.2 vs 364.0; 1M 189.3 vs 327.0" src="docs/img/reading-ud-light.svg" width="820">
+  </picture>
+</p>
+
+<sub>Same machine, method and builds as above, on the Unsloth file (2 shards, 35.2 GB). This fork helps this quant a little
+less than Q4_K_M at short context, and the MTP head adds less on top of it (+7% at 4K: for this file the fork is fastest
+without the head at short context, 49.1 against 50.4 with it, within noise). 1M + head would need about 56 GB with an
+f16 context cache, so it was not run. The 4K reading run came out at 585.1 vs 593.0 t/s with the changed build loaded
+first, the same order as the Q4_K_M run; the upstream-first re-check is pending.</sub>
 
 ## What gets faster
 

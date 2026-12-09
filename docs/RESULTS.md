@@ -29,6 +29,27 @@ Reading 6,144 more tokens at that depth (tokens/s, one run each):
 
 Whole-document reading by the changed build: 605.7 (4K), 539.2 (262K), 463.8 (768K), 433.1 (1M) tokens/s.
 
+### Qwen4-35B-A3B UD-Q4_K_M (Unsloth, `unsloth/Qwen4-35B-A3B-GGUF` UD-Q4_K_M, 2 shards, 35.2 GB) on b12973
+
+2026-12-09, `RECORD.md` section "b12973 depth run, Unsloth". Same method and MTP head as the Q4_K_M table above. Text was
+identical between the builds in every request.
+
+| context | plain: upstream → changed | with MTP head: upstream → changed |
+|---|---|---|
+| 4K | 42.30 → 49.09 (+16.0%) | 47.06 → 50.36 (+7.0%) |
+| 262K | 28.72 → 44.92 (+56.4%) | 35.75 → 46.42 (+29.8%) |
+| 768K | 17.32 → 39.73 (+129.4%) | 22.30 → 38.28 (+71.7%) |
+| 1M | 15.19 → 38.00 (+150.2%) | not run: about 56 GB needed with an f16 context cache, 53 GB available on 64 GB |
+
+Reading 6,144 more tokens at that depth (tokens/s, one run each, changed build loaded first):
+
+| context | upstream → changed |
+|---|---|
+| 4K | 593.0 → 585.1 (−1.3%; not used in the charts, see the Q4_K_M note) |
+| 262K | 414.8 → 496.7 (+19.7%) |
+| 768K | 230.2 → 364.0 (+58.1%) |
+| 1M | 189.3 → 327.0 (+72.7%) |
+
 **Per-model writing speed on b12973** (`studio/model_speeds.py` over the all-models identity runs: total tokens /
 total writing time across the gen, answers, seed and chat requests; short context; single runs):
 
