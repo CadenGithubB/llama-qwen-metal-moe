@@ -37,7 +37,8 @@ and explain everything before running anything, and to ask you before every down
 | `scripts/5-check-switches.sh` | Optional: turns every change off with its switch and checks the text stays identical. |
 | `scripts/6-compare-with-repo.sh` | Optional: proves the patched source is byte-for-byte the code in the published repository. |
 | `scripts/drive.py` | The part of the test that talks to the local server (Python standard library only). |
-| `RESULTS-REFERENCE.md` | The numbers measured on the M1 Max, to compare against. |
+| `RESULTS-REFERENCE.md` | The numbers measured on the M1 Max, to compare against, with charts. |
+| `img/` | The charts (SVG images, light and dark versions). |
 
 ## Steps
 

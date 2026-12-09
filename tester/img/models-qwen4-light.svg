@@ -1,0 +1,136 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 864" width="820" height="864" role="img" aria-labelledby="t d" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+<title id="t">Qwen 4 35B-A3B quants: unmodified llama.cpp b12973 vs this fork</title>
+<desc id="d">Q4_K_M (bartowski): stock 45.1, stock with MTP head 49.14, this fork 54.01, this fork with MTP head 58.26 tokens per second; UD-Q4_K_M (Unsloth): stock 43.18, stock with MTP head 44.19, this fork 50.7, this fork with MTP head 48.98 tokens per second; Q5_K_M (bartowski): stock 42.13, stock with MTP head 41.34, this fork 48.56, this fork with MTP head 45.26 tokens per second; Q4_0 (bartowski): stock 54.64, stock with MTP head 56.03, this fork 59.33, this fork with MTP head 61.61 tokens per second</desc>
+<rect width="820" height="864" rx="8" fill="#ffffff"/>
+<text x="20" y="34" font-size="18" font-weight="600" fill="#191919">Qwen 4 35B-A3B quants: unmodified llama.cpp b12973 vs this fork</text>
+<text x="20" y="56" font-size="13" fill="#666666">Writing speed at short context, tokens per second, each quant's setups from slowest to fastest</text>
+<rect x="20" y="72" width="12" height="12" rx="2" fill="#8a8a8a"/>
+<text x="38" y="82" font-size="12" fill="#666666">stock</text>
+<rect x="94.0" y="72" width="12" height="12" rx="2" fill="#6a4ce2"/>
+<text x="112.0" y="82" font-size="12" fill="#666666">stock + MTP head</text>
+<rect x="242.8" y="72" width="12" height="12" rx="2" fill="#84b9f3"/>
+<text x="260.8" y="82" font-size="12" fill="#666666">this fork</text>
+<rect x="344.0" y="72" width="12" height="12" rx="2" fill="#257de0"/>
+<text x="362.0" y="82" font-size="12" fill="#666666">this fork + MTP head</text>
+<rect x="12" y="104" width="796" height="166" rx="8" fill="#f4f4f4"/>
+<text x="24" y="130" font-size="14" font-weight="600" fill="#191919">Q4_K_M (bartowski)</text>
+<line x1="230.0" x2="230.0" y1="144" y2="264" stroke="#c2c2c2" stroke-width="1"/>
+<text x="230.0" y="130" font-size="10" text-anchor="middle" fill="#666666">0</text>
+<line x1="290.0" x2="290.0" y1="144" y2="264" stroke="#e7e7e7" stroke-width="1"/>
+<text x="290.0" y="130" font-size="10" text-anchor="middle" fill="#666666">10</text>
+<line x1="350.0" x2="350.0" y1="144" y2="264" stroke="#e7e7e7" stroke-width="1"/>
+<text x="350.0" y="130" font-size="10" text-anchor="middle" fill="#666666">20</text>
+<line x1="410.0" x2="410.0" y1="144" y2="264" stroke="#e7e7e7" stroke-width="1"/>
+<text x="410.0" y="130" font-size="10" text-anchor="middle" fill="#666666">30</text>
+<line x1="470.0" x2="470.0" y1="144" y2="264" stroke="#e7e7e7" stroke-width="1"/>
+<text x="470.0" y="130" font-size="10" text-anchor="middle" fill="#666666">40</text>
+<line x1="530.0" x2="530.0" y1="144" y2="264" stroke="#e7e7e7" stroke-width="1"/>
+<text x="530.0" y="130" font-size="10" text-anchor="middle" fill="#666666">50</text>
+<line x1="590.0" x2="590.0" y1="144" y2="264" stroke="#e7e7e7" stroke-width="1"/>
+<text x="590.0" y="130" font-size="10" text-anchor="middle" fill="#666666">60</text>
+<line x1="650.0" x2="650.0" y1="144" y2="264" stroke="#e7e7e7" stroke-width="1"/>
+<text x="650.0" y="130" font-size="10" text-anchor="middle" fill="#666666">70</text>
+<text x="36" y="163" font-size="12" fill="#191919">stock</text>
+<rect x="230" y="150" width="270.6" height="18" rx="3" fill="#8a8a8a"/>
+<text x="508.6" y="163" font-size="12" fill="#191919"><tspan font-weight="600">45.1 t/s</tspan><tspan fill="#666666"></tspan></text>
+<text x="36" y="193" font-size="12" fill="#191919">stock + MTP head</text>
+<rect x="230" y="180" width="294.8" height="18" rx="3" fill="#6a4ce2"/>
+<text x="532.8" y="193" font-size="12" fill="#191919"><tspan font-weight="600">49.1 t/s</tspan><tspan fill="#666666">   +9% vs stock</tspan></text>
+<text x="36" y="223" font-size="12" fill="#191919">this fork</text>
+<rect x="230" y="210" width="324.1" height="18" rx="3" fill="#84b9f3"/>
+<text x="562.1" y="223" font-size="12" fill="#191919"><tspan font-weight="600">54.0 t/s</tspan><tspan fill="#666666">   +20% vs stock</tspan></text>
+<text x="36" y="253" font-size="12" fill="#191919">this fork + MTP head</text>
+<rect x="230" y="240" width="349.6" height="18" rx="3" fill="#257de0"/>
+<text x="587.6" y="253" font-size="12" fill="#191919"><tspan font-weight="600">58.3 t/s</tspan><tspan fill="#666666">   +29% vs stock</tspan></text>
+<rect x="12" y="292" width="796" height="166" rx="8" fill="#f4f4f4"/>
+<text x="24" y="318" font-size="14" font-weight="600" fill="#191919">UD-Q4_K_M (Unsloth)</text>
+<line x1="230.0" x2="230.0" y1="332" y2="452" stroke="#c2c2c2" stroke-width="1"/>
+<text x="230.0" y="318" font-size="10" text-anchor="middle" fill="#666666">0</text>
+<line x1="290.0" x2="290.0" y1="332" y2="452" stroke="#e7e7e7" stroke-width="1"/>
+<text x="290.0" y="318" font-size="10" text-anchor="middle" fill="#666666">10</text>
+<line x1="350.0" x2="350.0" y1="332" y2="452" stroke="#e7e7e7" stroke-width="1"/>
+<text x="350.0" y="318" font-size="10" text-anchor="middle" fill="#666666">20</text>
+<line x1="410.0" x2="410.0" y1="332" y2="452" stroke="#e7e7e7" stroke-width="1"/>
+<text x="410.0" y="318" font-size="10" text-anchor="middle" fill="#666666">30</text>
+<line x1="470.0" x2="470.0" y1="332" y2="452" stroke="#e7e7e7" stroke-width="1"/>
+<text x="470.0" y="318" font-size="10" text-anchor="middle" fill="#666666">40</text>
+<line x1="530.0" x2="530.0" y1="332" y2="452" stroke="#e7e7e7" stroke-width="1"/>
+<text x="530.0" y="318" font-size="10" text-anchor="middle" fill="#666666">50</text>
+<line x1="590.0" x2="590.0" y1="332" y2="452" stroke="#e7e7e7" stroke-width="1"/>
+<text x="590.0" y="318" font-size="10" text-anchor="middle" fill="#666666">60</text>
+<line x1="650.0" x2="650.0" y1="332" y2="452" stroke="#e7e7e7" stroke-width="1"/>
+<text x="650.0" y="318" font-size="10" text-anchor="middle" fill="#666666">70</text>
+<text x="36" y="351" font-size="12" fill="#191919">stock</text>
+<rect x="230" y="338" width="259.1" height="18" rx="3" fill="#8a8a8a"/>
+<text x="497.1" y="351" font-size="12" fill="#191919"><tspan font-weight="600">43.2 t/s</tspan><tspan fill="#666666"></tspan></text>
+<text x="36" y="381" font-size="12" fill="#191919">stock + MTP head</text>
+<rect x="230" y="368" width="265.1" height="18" rx="3" fill="#6a4ce2"/>
+<text x="503.1" y="381" font-size="12" fill="#191919"><tspan font-weight="600">44.2 t/s</tspan><tspan fill="#666666">   +2% vs stock</tspan></text>
+<text x="36" y="411" font-size="12" fill="#191919">this fork + MTP head</text>
+<rect x="230" y="398" width="293.9" height="18" rx="3" fill="#257de0"/>
+<text x="531.9" y="411" font-size="12" fill="#191919"><tspan font-weight="600">49.0 t/s</tspan><tspan fill="#666666">   +13% vs stock</tspan></text>
+<text x="36" y="441" font-size="12" fill="#191919">this fork</text>
+<rect x="230" y="428" width="304.2" height="18" rx="3" fill="#84b9f3"/>
+<text x="542.2" y="441" font-size="12" fill="#191919"><tspan font-weight="600">50.7 t/s</tspan><tspan fill="#666666">   +17% vs stock</tspan></text>
+<rect x="12" y="480" width="796" height="166" rx="8" fill="#f4f4f4"/>
+<text x="24" y="506" font-size="14" font-weight="600" fill="#191919">Q5_K_M (bartowski)</text>
+<line x1="230.0" x2="230.0" y1="520" y2="640" stroke="#c2c2c2" stroke-width="1"/>
+<text x="230.0" y="506" font-size="10" text-anchor="middle" fill="#666666">0</text>
+<line x1="290.0" x2="290.0" y1="520" y2="640" stroke="#e7e7e7" stroke-width="1"/>
+<text x="290.0" y="506" font-size="10" text-anchor="middle" fill="#666666">10</text>
+<line x1="350.0" x2="350.0" y1="520" y2="640" stroke="#e7e7e7" stroke-width="1"/>
+<text x="350.0" y="506" font-size="10" text-anchor="middle" fill="#666666">20</text>
+<line x1="410.0" x2="410.0" y1="520" y2="640" stroke="#e7e7e7" stroke-width="1"/>
+<text x="410.0" y="506" font-size="10" text-anchor="middle" fill="#666666">30</text>
+<line x1="470.0" x2="470.0" y1="520" y2="640" stroke="#e7e7e7" stroke-width="1"/>
+<text x="470.0" y="506" font-size="10" text-anchor="middle" fill="#666666">40</text>
+<line x1="530.0" x2="530.0" y1="520" y2="640" stroke="#e7e7e7" stroke-width="1"/>
+<text x="530.0" y="506" font-size="10" text-anchor="middle" fill="#666666">50</text>
+<line x1="590.0" x2="590.0" y1="520" y2="640" stroke="#e7e7e7" stroke-width="1"/>
+<text x="590.0" y="506" font-size="10" text-anchor="middle" fill="#666666">60</text>
+<line x1="650.0" x2="650.0" y1="520" y2="640" stroke="#e7e7e7" stroke-width="1"/>
+<text x="650.0" y="506" font-size="10" text-anchor="middle" fill="#666666">70</text>
+<text x="36" y="539" font-size="12" fill="#191919">stock + MTP head</text>
+<rect x="230" y="526" width="248.0" height="18" rx="3" fill="#6a4ce2"/>
+<text x="486.0" y="539" font-size="12" fill="#191919"><tspan font-weight="600">41.3 t/s</tspan><tspan fill="#666666">   -2% vs stock</tspan></text>
+<text x="36" y="569" font-size="12" fill="#191919">stock</text>
+<rect x="230" y="556" width="252.8" height="18" rx="3" fill="#8a8a8a"/>
+<text x="490.8" y="569" font-size="12" fill="#191919"><tspan font-weight="600">42.1 t/s</tspan><tspan fill="#666666"></tspan></text>
+<text x="36" y="599" font-size="12" fill="#191919">this fork + MTP head</text>
+<rect x="230" y="586" width="271.6" height="18" rx="3" fill="#257de0"/>
+<text x="509.6" y="599" font-size="12" fill="#191919"><tspan font-weight="600">45.3 t/s</tspan><tspan fill="#666666">   +7% vs stock</tspan></text>
+<text x="36" y="629" font-size="12" fill="#191919">this fork</text>
+<rect x="230" y="616" width="291.4" height="18" rx="3" fill="#84b9f3"/>
+<text x="529.4" y="629" font-size="12" fill="#191919"><tspan font-weight="600">48.6 t/s</tspan><tspan fill="#666666">   +15% vs stock</tspan></text>
+<rect x="12" y="668" width="796" height="166" rx="8" fill="#f4f4f4"/>
+<text x="24" y="694" font-size="14" font-weight="600" fill="#191919">Q4_0 (bartowski)</text>
+<line x1="230.0" x2="230.0" y1="708" y2="828" stroke="#c2c2c2" stroke-width="1"/>
+<text x="230.0" y="694" font-size="10" text-anchor="middle" fill="#666666">0</text>
+<line x1="290.0" x2="290.0" y1="708" y2="828" stroke="#e7e7e7" stroke-width="1"/>
+<text x="290.0" y="694" font-size="10" text-anchor="middle" fill="#666666">10</text>
+<line x1="350.0" x2="350.0" y1="708" y2="828" stroke="#e7e7e7" stroke-width="1"/>
+<text x="350.0" y="694" font-size="10" text-anchor="middle" fill="#666666">20</text>
+<line x1="410.0" x2="410.0" y1="708" y2="828" stroke="#e7e7e7" stroke-width="1"/>
+<text x="410.0" y="694" font-size="10" text-anchor="middle" fill="#666666">30</text>
+<line x1="470.0" x2="470.0" y1="708" y2="828" stroke="#e7e7e7" stroke-width="1"/>
+<text x="470.0" y="694" font-size="10" text-anchor="middle" fill="#666666">40</text>
+<line x1="530.0" x2="530.0" y1="708" y2="828" stroke="#e7e7e7" stroke-width="1"/>
+<text x="530.0" y="694" font-size="10" text-anchor="middle" fill="#666666">50</text>
+<line x1="590.0" x2="590.0" y1="708" y2="828" stroke="#e7e7e7" stroke-width="1"/>
+<text x="590.0" y="694" font-size="10" text-anchor="middle" fill="#666666">60</text>
+<line x1="650.0" x2="650.0" y1="708" y2="828" stroke="#e7e7e7" stroke-width="1"/>
+<text x="650.0" y="694" font-size="10" text-anchor="middle" fill="#666666">70</text>
+<text x="36" y="727" font-size="12" fill="#191919">stock</text>
+<rect x="230" y="714" width="327.8" height="18" rx="3" fill="#8a8a8a"/>
+<text x="565.8" y="727" font-size="12" fill="#191919"><tspan font-weight="600">54.6 t/s</tspan><tspan fill="#666666"></tspan></text>
+<text x="36" y="757" font-size="12" fill="#191919">stock + MTP head</text>
+<rect x="230" y="744" width="336.2" height="18" rx="3" fill="#6a4ce2"/>
+<text x="574.2" y="757" font-size="12" fill="#191919"><tspan font-weight="600">56.0 t/s</tspan><tspan fill="#666666">   +3% vs stock</tspan></text>
+<text x="36" y="787" font-size="12" fill="#191919">this fork</text>
+<rect x="230" y="774" width="356.0" height="18" rx="3" fill="#84b9f3"/>
+<text x="594.0" y="787" font-size="12" fill="#191919"><tspan font-weight="600">59.3 t/s</tspan><tspan fill="#666666">   +9% vs stock</tspan></text>
+<text x="36" y="817" font-size="12" fill="#191919">this fork + MTP head</text>
+<rect x="230" y="804" width="369.7" height="18" rx="3" fill="#257de0"/>
+<text x="607.7" y="817" font-size="12" fill="#191919"><tspan font-weight="600">61.6 t/s</tspan><tspan fill="#666666">   +13% vs stock</tspan></text>
+<text x="20" y="848" font-size="11" fill="#666666">M1 Max 64 GB, identical text in every setup. Single runs: differences under about 2% are noise.</text>
+</svg>

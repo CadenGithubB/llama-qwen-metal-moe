@@ -6,6 +6,19 @@
 - **Builds:** stock llama.cpp b12973 against b12973 with the patches in `patches/`. Same build settings.
 - **Method:** the same method as `scripts/4-test.sh`, a different document, December 2026.
 
+![Summary: tokens per second before and after, per context](img/summary-light.svg)
+
+![Generating a reply, by context, with and without the MTP head](img/generating-light.svg)
+
+![Reading a prompt, by context](img/reading-light.svg)
+
+![Qwen 4 quants: stock, MTP head and this fork, slowest to fastest](img/models-qwen4-light.svg)
+
+![Other tested models](img/models-others-light.svg)
+
+The `img/` folder also has dark-background versions (`*-dark.svg`). Every number in the charts is in the tables
+below.
+
 **Same text:** every request produced identical text in both builds. That holds in plain mode and with the head,
 at every context length.
 

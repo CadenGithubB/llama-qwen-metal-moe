@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 490" width="820" height="490" role="img" aria-labelledby="t d" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+<title id="t">Qwen 4 35B-A3B on an M1 Max: unmodified llama.cpp b12973 → this fork</title>
+<desc id="d">Writing a reply, no MTP head: 4K context 45.01 to 52.26 tokens per second, 262K context 30.05 to 47.46 tokens per second, 768K context 17.59 to 42.14 tokens per second, 1M context 15.41 to 40.3 tokens per second; Writing a reply, with the MTP head (1M + head does not fit: 58 GB with an f16 context cache on 64 GB): 4K context 48.91 to 58.29 tokens per second, 262K context 35.63 to 51.65 tokens per second, 768K context 22.51 to 41.21 tokens per second; Reading a prompt (6,144 tokens with this much context already in place): 262K context 425.1 to 487.2 tokens per second, 768K context 232.6 to 366.8 tokens per second, 1M context 191.1 to 332.0 tokens per second</desc>
+<rect width="820" height="490" rx="8" fill="#ffffff"/>
+<text x="20" y="32" font-size="18" font-weight="600" fill="#191919">Qwen 4 35B-A3B on an M1 Max: unmodified llama.cpp b12973 → this fork</text>
+<text x="20" y="70" font-size="14" font-weight="600" fill="#191919">Writing a reply, no MTP head</text>
+<rect x="20.0" y="82" width="186.0" height="92" rx="8" fill="#f4f4f4"/>
+<text x="34.0" y="104" font-size="12" fill="#666666">4K context</text>
+<text x="34.0" y="130" font-size="20" font-weight="600" fill="#191919">45.0 → 52.3 t/s</text>
+<text x="34.0" y="149" font-size="13" font-weight="600" fill="#008a17">16% faster</text>
+<text x="34.0" y="166" font-size="11" fill="#666666">22.2 ms → 19.1 ms per token</text>
+<rect x="218.0" y="82" width="186.0" height="92" rx="8" fill="#f4f4f4"/>
+<text x="232.0" y="104" font-size="12" fill="#666666">262K context</text>
+<text x="232.0" y="130" font-size="20" font-weight="600" fill="#191919">30.1 → 47.5 t/s</text>
+<text x="232.0" y="149" font-size="13" font-weight="600" fill="#008a17">58% faster</text>
+<text x="232.0" y="166" font-size="11" fill="#666666">33.3 ms → 21.1 ms per token</text>
+<rect x="416.0" y="82" width="186.0" height="92" rx="8" fill="#f4f4f4"/>
+<text x="430.0" y="104" font-size="12" fill="#666666">768K context</text>
+<text x="430.0" y="130" font-size="20" font-weight="600" fill="#191919">17.6 → 42.1 t/s</text>
+<text x="430.0" y="149" font-size="13" font-weight="600" fill="#008a17">140% faster</text>
+<text x="430.0" y="166" font-size="11" fill="#666666">56.9 ms → 23.7 ms per token</text>
+<rect x="614.0" y="82" width="186.0" height="92" rx="8" fill="#f4f4f4"/>
+<text x="628.0" y="104" font-size="12" fill="#666666">1M context</text>
+<text x="628.0" y="130" font-size="20" font-weight="600" fill="#191919">15.4 → 40.3 t/s</text>
+<text x="628.0" y="149" font-size="13" font-weight="600" fill="#008a17">162% faster</text>
+<text x="628.0" y="166" font-size="11" fill="#666666">64.9 ms → 24.8 ms per token</text>
+<text x="20" y="210" font-size="14" font-weight="600" fill="#191919">Writing a reply, with the MTP head (1M + head does not fit: 58 GB with an f16 context cache on 64 GB)</text>
+<rect x="20.0" y="222" width="186.0" height="92" rx="8" fill="#f4f4f4"/>
+<text x="34.0" y="244" font-size="12" fill="#666666">4K context</text>
+<text x="34.0" y="270" font-size="20" font-weight="600" fill="#191919">48.9 → 58.3 t/s</text>
+<text x="34.0" y="289" font-size="13" font-weight="600" fill="#008a17">19% faster</text>
+<text x="34.0" y="306" font-size="11" fill="#666666">20.4 ms → 17.2 ms per token</text>
+<rect x="218.0" y="222" width="186.0" height="92" rx="8" fill="#f4f4f4"/>
+<text x="232.0" y="244" font-size="12" fill="#666666">262K context</text>
+<text x="232.0" y="270" font-size="20" font-weight="600" fill="#191919">35.6 → 51.6 t/s</text>
+<text x="232.0" y="289" font-size="13" font-weight="600" fill="#008a17">45% faster</text>
+<text x="232.0" y="306" font-size="11" fill="#666666">28.1 ms → 19.4 ms per token</text>
+<rect x="416.0" y="222" width="186.0" height="92" rx="8" fill="#f4f4f4"/>
+<text x="430.0" y="244" font-size="12" fill="#666666">768K context</text>
+<text x="430.0" y="270" font-size="20" font-weight="600" fill="#191919">22.5 → 41.2 t/s</text>
+<text x="430.0" y="289" font-size="13" font-weight="600" fill="#008a17">83% faster</text>
+<text x="430.0" y="306" font-size="11" fill="#666666">44.4 ms → 24.3 ms per token</text>
+<text x="20" y="350" font-size="14" font-weight="600" fill="#191919">Reading a prompt (6,144 tokens with this much context already in place)</text>
+<rect x="20.0" y="362" width="186.0" height="92" rx="8" fill="#f4f4f4"/>
+<text x="34.0" y="384" font-size="12" fill="#666666">262K context</text>
+<text x="34.0" y="410" font-size="20" font-weight="600" fill="#191919">425.1 → 487.2 t/s</text>
+<text x="34.0" y="429" font-size="13" font-weight="600" fill="#008a17">15% faster</text>
+<rect x="218.0" y="362" width="186.0" height="92" rx="8" fill="#f4f4f4"/>
+<text x="232.0" y="384" font-size="12" fill="#666666">768K context</text>
+<text x="232.0" y="410" font-size="20" font-weight="600" fill="#191919">232.6 → 366.8 t/s</text>
+<text x="232.0" y="429" font-size="13" font-weight="600" fill="#008a17">58% faster</text>
+<rect x="416.0" y="362" width="186.0" height="92" rx="8" fill="#f4f4f4"/>
+<text x="430.0" y="384" font-size="12" fill="#666666">1M context</text>
+<text x="430.0" y="410" font-size="20" font-weight="600" fill="#191919">191.1 → 332.0 t/s</text>
+<text x="430.0" y="429" font-size="13" font-weight="600" fill="#008a17">74% faster</text>
+<text x="20" y="478" font-size="11" fill="#666666">Q4_K_M, same model file, identical text in every request. Tokens per second; one run each (generation: mean of 3 requests x 400 tokens).</text>
+</svg>
