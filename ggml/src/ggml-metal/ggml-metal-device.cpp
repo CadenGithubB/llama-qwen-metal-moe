@@ -1711,6 +1711,15 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id_mode(g
             {
                 nsg = N_SG_Q5_K;
                 nr0 = N_R0_Q5_K;
+
+                // M1 fork: rows of 2 blocks leave half of every simdgroup idle (lanes with tiisg%4 >= 2); use those
+                // lanes for nr0 more rows. GGML_METAL_MVID_H2_Q5_OFF turns off only this form (GGML_METAL_MVID_H2_OFF: Q4_K and Q5_K)
+                static const bool h2_off = getenv("GGML_METAL_MVID_H2_OFF") != nullptr || getenv("GGML_METAL_MVID_H2_Q5_OFF") != nullptr;
+                if (mode != 1 && !h2_off && ne00 == 512 && ne01 % (2*N_R0_Q5_K) == 0) {
+                    nr0 = 2*N_R0_Q5_K;
+                    suffix = "_h2";
+                    h2_verify = mode == 2;
+                }
             } break;
         case GGML_TYPE_Q6_K:
             {

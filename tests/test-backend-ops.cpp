@@ -14512,6 +14512,17 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_F16, GGML_TYPE_F32, 160, 8, true, 4096, 32, 7168));
 #endif
 
+    // M1 fork: Q5_K experts with rows of 2 blocks (512 columns): the mat-vec that uses the idle half of each simdgroup
+    for (int64_t m : {2, 4, 6, 2048, 3, 2049}) {
+        for (int64_t n : {1, 2, 8}) {
+            test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_Q5_K, GGML_TYPE_F32, 16, 8, false, m, n, 512));
+            test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_Q5_K, GGML_TYPE_F32, 16, 8, true,  m, n, 512));
+        }
+    }
+    test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_Q5_K, GGML_TYPE_F32, 256, 8, false, 2048, 1, 512));
+    test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_Q5_K, GGML_TYPE_F32, 16, 8, false, 2048, 1, 256));
+    test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_Q5_K, GGML_TYPE_F32, 16, 8, false, 2048, 1, 768));
+
     // M1 fork: q8_0 mat-vec + SCALE + silu of the leading rows (gate down fold). The first six fuse on Metal,
     // the others must fall back to the plain path
     test_cases.emplace_back(new test_mm_scale_view_silu(GGML_TYPE_Q8_0, 8192, 260, 256, 1, 0.25f, 0.0f, false));
