@@ -327,6 +327,28 @@ UD quant; KPOOL_MEAN 85/85 with defaults, self-check and off.
 
 Off switch: GGML_METAL_KPOOL_MEAN_OFF (self-check: GGML_METAL_KPOOL_MEAN_VERIFY).
 
+## 19. metal : 512-column Q5_K expert mat-vec uses the idle half of each simdgroup
+
+The Q5_K form of change 5. A 512-column Q5_K row has 2 blocks, and the upstream kernel hands block `tiisg%4` to each
+lane, so the lanes with `tiisg%4` of 2 or 3 did nothing. The new kernel gives those lanes the roles of their partner lanes
+for the next rows, then sums every row in the upstream lane layout (the second set of rows is moved into place with
+`simd_shuffle_xor(v, 2)` before the same `simd_sum`). It applies to MUL_MAT_ID with ne00 == 512: the expert
+down-projections of Q5_K files such as Q5_K_M and Unsloth's UD-Q4_K_M.
+
+Measured on the M1 Max, same binary on/off, 2026-12-10 (`RECORD.md` "update 115"), generation tokens/s, tg128, median of 8:
+
+| model | fresh context | after 4096 tokens |
+|---|---|---|
+| Qwen4-35B-A3B Q5_K_M | 47.89 → 50.23 (+4.9%) | 46.54 → 49.20 (+5.7%) |
+| Qwen4-35B-A3B UD-Q4_K_M (Unsloth) | 49.95 → 52.85 (+5.8%) | 48.89 → 51.64 (+5.6%) |
+| Qwen4-35B-A3B Q4_K_M (no Q5_K tensors, control) | 1.002 | 1.005 |
+
+Identity: 300-token greedy text identical with the change on, off and in self-check mode on all three models;
+MUL_MAT_ID Q5_K cases 97/97 on the M1 Max and 44/44 on this branch in on, bitwise self-check and off modes.
+The depth tables in RESULTS.md were measured before this change.
+
+Off switch: GGML_METAL_MVID_H2_Q5_OFF (GGML_METAL_MVID_H2_OFF turns off changes 5 and 19; self-check: GGML_METAL_MVID_H2_VERIFY).
+
 ## Test-only commits
 
 Five commits after the code add the backend-ops test cases for changes 14, 12, 15, 17 and 18.

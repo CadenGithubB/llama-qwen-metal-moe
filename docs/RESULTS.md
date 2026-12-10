@@ -87,9 +87,8 @@ so some of the changes apply to it as well.
 - **All models, 14 files, 488 comparisons, 0 differences** (KLD statistics block equal to upstream's own control
   on every file), `RECORD.md` "b12973 identity, all models":
   - Qwen4-35B-A3B Q4_0, Q4_K_M, Q5_K_M and Unsloth UD-Q4_K_M: 42 comparisons each, plain and with the MTP head.
-    Q6_K (53.3 GB file) was not run: it was skipped on the assumption that it would not fit on the GPU. That assumption is
-    being re-checked, because part of each Qwen 4 file is a lookup table that stays in ordinary memory (see the memory
-    section of the kit's RESULTS-REFERENCE.md).
+    Q6_K (53.3 GB file) was not in this run: it was skipped on the wrong assumption that it would not fit on the GPU.
+    It fits (its per-layer lookup table stays in ordinary memory); its depth run below gave identical text in every request.
   - Qwen3.8-27B Q8_0 and UD-Q4_K_M: 32 each.
   - gemma-3-1b Q8_0, gemma-4-26B-A4B UD-Q4_K_M, gpt-oss-20b MXFP4, Inkling-2-Mini UD-Q4_K_M, Llama-3.1-8B Q4_K_M
     and Q8_0, Qwen3-30B-A3B Q4_K_M, Qwen3.5-0.8B Q8_0: 32 each.
@@ -107,6 +106,22 @@ Machines:
 In the sections below, "upstream" is llama.cpp commit 2ed8d09 built the same way, unless a section says
 b12973. Main model: Qwen4-35B-A3B Q4_K_M; "MTP head" is the Qwen 4 MTP draft head (Q8_0), draft max 3.
 "Identical" means the same generated text (server tests) or the same logit fingerprint (depth bench).
+
+### Qwen4-35B-A3B Q5_K_M and Q6_K on b12973
+
+2026-12-09, `RECORD.md` "overnight (update 113)". Same method and MTP head as the tables above; text identical between
+the builds in every request. Measured before change 19 (which adds about 5% to Q5_K_M generation).
+
+| context | Q5_K_M plain | Q5_K_M + MTP head | Q6_K plain | Q6_K + MTP head |
+|---|---|---|---|---|
+| 4K | 41.48 → 47.25 (+13.9%) | 44.83 → 46.81 (+4.4%) | 43.45 → 50.87 (+17.1%) | 48.66 → 54.54 (+12.1%) |
+| 262K | 28.49 → 43.52 (+52.8%) | 32.14 → 40.99 (+27.5%) | 29.35 → 46.23 (+57.5%) | 35.40 → 46.40 (+31.1%) |
+| 768K | 17.09 → 38.36 (+124.5%) | does not fit (55.0 GB) | 17.36 → 42.08 (+142.4%) | does not fit (58.6 GB) |
+
+Reading 6,144 more tokens at depth, upstream → changed: Q5_K_M 262K 419.6 → 493.6 (+17.6%), 768K 230.1 → 359.1 (+56.1%);
+Q6_K 262K 425.5 → 493.3 (+15.9%), 768K 230.9 → 358.6 (+55.3%). Memory (fit planner, plain / with head): Q5_K_M 4K 26.0 / 28.0 GB,
+262K 33.3 / 36.9, 768K 48.1 / 55.0; Q6_K 4K 29.6 / 31.7, 262K 36.9 / 40.5, 768K 51.7 / 58.6. Q6_K writes faster than Q5_K_M at every
+depth; change 19 narrows that gap.
 
 ## Qwen 4, llama-server, on llama.cpp 2ed8d09 (earlier measurement)
 
