@@ -141,6 +141,10 @@ the base of this repository. With [kit/studio/ollama_stopgap.sh](kit/studio/olla
 your installed Ollama version against this source. Through the Ollama API on the M1 Max: **+13% to +15%**
 generation, identical text 8 of 8. Details: [docs/OLLAMA.md](docs/OLLAMA.md).
 
+**Newer base:** the branch [`b13793`](https://github.com/CadenGithubB/llama-qwen-metal-moe/tree/b13793) has the same changes on llama.cpp
+b13793, for Ollama v0.40.26 and for models that b12973 does not support. Its numbers are in
+[docs/FORK.md](https://github.com/CadenGithubB/llama-qwen-metal-moe/blob/b13793/docs/FORK.md) there.
+
 ## What is in this repository
 
 llama.cpp tag `b12973` + 18 change commits (one per change) + 5 test-only commits + docs and kit. The same
