@@ -145,6 +145,7 @@
 #define FC_MUL_MV_MMA                  2300
 #define FC_TOP_K_MASK                  2400
 #define FC_GROUP_NORM                  2500
+#define FC_FLASH_ATTN_EXT_VEC_IDX      2600
 
 // op-specific constants
 #define OP_FLASH_ATTN_EXT_NQPSG 8
@@ -264,6 +265,28 @@ typedef struct {
     float    min;
     float    max;
 } ggml_metal_kargs_unary;
+
+// M1 fork: SCALE + silu of the leading part, two outputs
+typedef struct {
+    int32_t n;      // float4 count of src0 / dst
+    int32_t n2;     // float4 count of dst2 (leading part)
+    float   scale;
+    float   bias;
+} ggml_metal_kargs_scale_silu;
+
+typedef struct {
+    int32_t n;      // number of 32-bit words
+} ggml_metal_kargs_cmp_bits;
+
+// M1 fork: mean of k f16 cache rows picked by an index list, see kernel_kpool_mean_f16
+typedef struct {
+    int32_t  ne0;   // row width
+    int32_t  k;     // rows per mean
+    int32_t  n;     // ne0 * number of means
+    uint64_t nb01;  // byte stride of the cache rows
+    float    scale;
+    float    bias;
+} ggml_metal_kargs_kpool_mean;
 
 typedef struct {
     int32_t  ne00;
@@ -541,6 +564,11 @@ typedef struct {
     uint64_t nb33;
     int32_t  n_kv_max;
     int32_t  n_kv_max_padded;
+    // parallel scan (see kernel_flash_attn_ext_vec_idx_scan): the mask row is cut into n_chunks chunks of chunk_len
+    int32_t  chunk_len;
+    int32_t  n_chunks;
+    int32_t  cap;    // list entries kept per chunk
+    int32_t  n_rows; // ne31*ne32*ne33
 } ggml_metal_kargs_flash_attn_ext_vec_idx;
 
 typedef struct {
@@ -585,6 +613,13 @@ typedef struct {
     int16_t  r2;
     int16_t  r3;
 } ggml_metal_kargs_mul_mv;
+
+// M1 fork: SCALE + silu applied in the store of the q8_0 mat-vec (kernel_mul_mv_q8_0_f32_post)
+typedef struct {
+    float   scale;
+    float   bias;
+    int32_t n_post; // rows that also go through silu into dst2
+} ggml_metal_kargs_mul_mv_post;
 
 typedef struct {
     int32_t  ne00;
@@ -1075,7 +1110,42 @@ typedef struct {
     uint64_t nb81;   // pend_gb
     uint64_t nb82;
     uint64_t nb83;
+    float    pro_eps;   // prologue: rms_norm eps of q and k
+    float    pro_scale; // prologue: scale of q and k after the norm
+    uint64_t nbb1;      // prologue: strides of beta (alpha uses the same strides)
+    uint64_t nbb2;
+    uint64_t nbb3;
 } ggml_metal_kargs_gated_delta_net;
+
+typedef struct {
+    int32_t  C;        // channels
+    int32_t  n_t;      // new tokens per seq
+    int32_t  n_conv;   // state columns (d_conv - 1)
+    uint64_t state_sc; // state: stride between channels, columns and seqs (in floats)
+    uint64_t state_sj;
+    uint64_t state_ss;
+    uint64_t x_st;     // x: stride between tokens and seqs (in floats)
+    uint64_t x_ss;
+    uint64_t w_sc;     // weights: stride between channels (in floats)
+    uint64_t store_sc; // store: stride between channels, columns and seqs (in floats)
+    uint64_t store_sj;
+    uint64_t store_ss;
+} ggml_metal_kargs_ssm_conv_state;
+
+// M1 fork: conv state with replay (build_conv_state_replay), see kernel_ssm_conv_replay_silu_f32
+typedef struct {
+    int32_t  C;        // channels
+    int32_t  n_t;      // new tokens per seq
+    int32_t  n_dst;    // columns stored back (the last n_dst of [window | new])
+    uint64_t hist_sj;  // history: stride between columns and seqs (in floats), channels are next to each other
+    uint64_t hist_ss;
+    uint64_t cols_ss;  // window column index: stride between seqs (in ints)
+    uint64_t x_st;     // x: stride between tokens and seqs (in floats)
+    uint64_t x_ss;
+    uint64_t w_sc;     // weights: stride between channels (in floats)
+    uint64_t store_sj; // store: stride between columns and seqs (in floats)
+    uint64_t store_ss;
+} ggml_metal_kargs_ssm_conv_replay;
 
 typedef struct {
     int32_t  ne00;
@@ -1313,6 +1383,15 @@ typedef struct {
     uint64_t nb03;
     int32_t  top_k;  // k
 } ggml_metal_kargs_top_k;
+
+// M1 fork: two-step single-row top-k. Step 1: one threadgroup per warp chunk of the single-threadgroup kernel
+// keeps the chunk's top_k candidates (index, key). Step 2: one threadgroup selects from the 32*top_k candidates.
+#define GGML_METAL_TOP_K_TWO_NW          32                                // chunks = warps of the 1024-thread kernel
+#define GGML_METAL_TOP_K_TWO_NSCR(k)     (2*GGML_METAL_TOP_K_TWO_NW*(k) + GGML_METAL_TOP_K_TWO_NW) // uint32: candidates, then one overflow flag per chunk
+#define GGML_METAL_TOP_K_TWO_ROWS_MAX    8                                 // cpg: most rows that can take the two steps
+#define GGML_METAL_TOP_K_TWO_ROWS_DEF    4                                 // cpg: rows that take them by default
+#define GGML_METAL_TOP_K_TWO_ROWS_MIN_COLS 65536                           // cpg: 2+ rows take them only from this width
+#define GGML_METAL_TOP_K_TWO_NWORK       (1024 + 1024 + 32 + 32)           // threadgroup scratch of step 1 in uint32
 
 // widths at or above this use the threadgroup FWHT kernel, one row per threadgroup
 // with GGML_METAL_FWHT_TG_NT threads, instead of one row per simdgroup

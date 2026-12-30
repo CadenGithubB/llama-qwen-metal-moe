@@ -1,4 +1,7 @@
 #include "common.h"
+#include <string>
+#include <cstdlib>
+#include <cstdio>
 
 #include <algorithm>
 #include <cstring>
@@ -2249,12 +2252,78 @@ void add_eval_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
         test_cases.emplace_back(new test_out_prod(GGML_TYPE_F32, GGML_TYPE_F32,
                                                   256, 16, 16, {1, 1}, {nr2, 1}));
     }
+
+    // M1 fork (cpx): Q4_K and Q6_K experts below 32 tokens, the kernel that gets the shape as constants.
+    // Columns 2048 and 512 (512 = the 4-row Q4_K kernel), 1 to 8 tokens, 256 experts and 8 of 8 (every token shares
+    // every expert), one input per token and one per expert, rows that are not a multiple of 4, ids with an offset
+    // and skipped ids, strided experts, and the full Qwen 4 expert sizes with 32 experts.
+    for (ggml_type type : {GGML_TYPE_Q4_K, GGML_TYPE_Q6_K}) {
+        for (int64_t n : {1, 2, 3, 4, 5, 8}) {
+            test_cases.emplace_back(new test_mul_mat_id(type, GGML_TYPE_F32, 256, 8, false,  64, n, 2048));
+            test_cases.emplace_back(new test_mul_mat_id(type, GGML_TYPE_F32, 256, 8, true,   64, n, 2048));
+            test_cases.emplace_back(new test_mul_mat_id(type, GGML_TYPE_F32,   8, 8, false,  64, n, 2048));
+            test_cases.emplace_back(new test_mul_mat_id(type, GGML_TYPE_F32, 256, 8, false, 256, n,  512));
+            test_cases.emplace_back(new test_mul_mat_id(type, GGML_TYPE_F32,   8, 8, true,   62, n,  512));
+        }
+        for (int64_t n : {1, 4}) {
+            test_cases.emplace_back(new test_mul_mat_id(type, GGML_TYPE_F32, 16, 4, false, 64, n, 2048, 0, true, true));
+        }
+        test_cases.emplace_back(new test_mul_mat_id(type, GGML_TYPE_F32, 16, 4, true,    72, 4, 2048, 80));
+        test_cases.emplace_back(new test_mul_mat_id(type, GGML_TYPE_F32, 32, 8, false,  512, 4, 2048));
+        test_cases.emplace_back(new test_mul_mat_id(type, GGML_TYPE_F32, 32, 8, false, 2048, 4,  512));
+        test_cases.emplace_back(new test_mul_mat_id(type, GGML_TYPE_F32, 32, 8, true,  1024, 4, 2048));
+    }
+
+    // M1 fork: Q5_K experts with rows of 2 blocks (512 columns): the mat-vec that uses the idle half of each simdgroup
+    for (int64_t m : {2, 4, 6, 2048, 3, 2049}) {
+        for (int64_t n : {1, 2, 8}) {
+            test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_Q5_K, GGML_TYPE_F32, 16, 8, false, m, n, 512));
+            test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_Q5_K, GGML_TYPE_F32, 16, 8, true,  m, n, 512));
+        }
+    }
+    test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_Q5_K, GGML_TYPE_F32, 256, 8, false, 2048, 1, 512));
+    test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_Q5_K, GGML_TYPE_F32, 16, 8, false, 2048, 1, 256));
+    test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_Q5_K, GGML_TYPE_F32, 16, 8, false, 2048, 1, 768));
 }
 #ifdef _MSC_VER
 #pragma optimize("", on)
 #endif
 
+// M1 fork (cpx): with CPX_PERF set, only the perf cases it lists are run (measurement only)
+static bool add_perf_cases_cpx(std::vector<std::unique_ptr<test_case>> & test_cases) {
+    // M1 fork (cpx): perf cases from the environment (measurement only).
+    //   CPX_PERF="id:TYPE,n_mats,n_used,bcast,m,n,k;mm:TYPE,m,n,k;..."  TYPE = q4_K or q6_K or q8_0
+    if (const char * spec = getenv("CPX_PERF")) {
+        std::string all(spec);
+        size_t pos = 0;
+        while (pos < all.size()) {
+            size_t end = all.find(';', pos);
+            if (end == std::string::npos) { end = all.size(); }
+            std::string one = all.substr(pos, end - pos);
+            pos = end + 1;
+            char kind[8] = {0}, tname[16] = {0};
+            long v[6] = {0, 0, 0, 0, 0, 0};
+            const int got = sscanf(one.c_str(), "%7[^:]:%15[^,],%ld,%ld,%ld,%ld,%ld,%ld", kind, tname, &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]);
+            ggml_type t = GGML_TYPE_Q4_K;
+            if (!strcmp(tname, "q6_K")) { t = GGML_TYPE_Q6_K; }
+            if (!strcmp(tname, "q8_0")) { t = GGML_TYPE_Q8_0; }
+            if (!strcmp(kind, "id") && got == 8) {
+                test_cases.emplace_back(new test_mul_mat_id(t, GGML_TYPE_F32, (int) v[0], (int) v[1], v[2] != 0, v[3], v[4], v[5]));
+            } else if (!strcmp(kind, "mm") && got == 5) {
+                test_cases.emplace_back(new test_mul_mat(t, GGML_TYPE_F32, v[0], v[1], v[2], {1, 1}, {1, 1}));
+            }
+        }
+        return true;
+    }
+
+    return false;
+}
+
 void add_perf_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
+    if (add_perf_cases_cpx(test_cases)) {
+        return;
+    }
+
     // NemoChonk hyper-connection shapes: n = n_embd (3072) x n_tokens (1 = decode, 512 = one prefill ubatch)
     for (int64_t n : {3072, 3072*512}) {
         test_cases.emplace_back(new test_mul_mat(GGML_TYPE_F32,  GGML_TYPE_F32, 1, n, 3, {1, 1}, {1, 1})); // read

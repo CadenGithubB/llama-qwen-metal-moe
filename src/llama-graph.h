@@ -1099,6 +1099,10 @@ public:
     // F32 copies of BF16 activations, see llm_graph_context::build_f32_input()
     std::map<const ggml_tensor *, ggml_tensor *> f32_inputs;
 
+    // set by a model that built a shortened graph (fewer nodes than the reserved worst case) for this ubatch,
+    // see llama_context::process_ubatch: the next full graph gets the memory layout planned at start-up again
+    bool layout_reduced = false;
+
     ggml_context_ptr ctx_compute;
 
     // memory buffers used to evaluate the model

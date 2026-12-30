@@ -453,6 +453,12 @@ void add_perf_cases_recurrent(test_cases_t & test_cases);
 void add_perf_cases_fusion   (test_cases_t & test_cases);
 void add_perf_cases_other    (test_cases_t & test_cases);
 
+// M1 fork: fork.cpp, called from the group that the tests belong to
+void add_eval_cases_fork_fusion(test_cases_t & test_cases);
+void add_eval_cases_fork_top_k (test_cases_t & test_cases);
+void add_perf_cases_fork_fusion(test_cases_t & test_cases);
+void add_perf_cases_fork_top_k (test_cases_t & test_cases);
+
 // FA vec (Q,NE) forced-config slice on Metal, in attention.cpp
 bool run_fa_vec_slice(ggml_backend_t backend, ggml_backend_t backend_cpu, const char * op_names_filter, const char * params_filter, const char * test_file_path);
 

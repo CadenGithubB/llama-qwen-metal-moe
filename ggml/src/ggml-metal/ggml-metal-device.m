@@ -11,6 +11,8 @@
 #include <Metal/Metal.h>
 
 #include <stdatomic.h>
+#include <mach/mach_time.h>
+#include <time.h>
 
 #ifndef TARGET_OS_VISION
 #define TARGET_OS_VISION 0
@@ -81,6 +83,8 @@ void ggml_metal_cv_set_bool(ggml_metal_cv_t cv, bool value, int32_t idx) {
 
 struct ggml_metal_pipeline {
     id<MTLComputePipelineState> obj;
+
+    char name[128];
 };
 
 ggml_metal_pipeline_t ggml_metal_pipeline_init(void) {
@@ -88,6 +92,7 @@ ggml_metal_pipeline_t ggml_metal_pipeline_init(void) {
 
     *res = (struct ggml_metal_pipeline) {
         /*.obj  =*/ nil,
+        /*.name =*/ { 0 },
     };
 
     return res;
@@ -822,6 +827,7 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_compile_pipeline(ggml_
 
         res.pipeline = ggml_metal_pipeline_init();
         res.pipeline->obj = obj;
+        snprintf(res.pipeline->name, sizeof(res.pipeline->name), "%s", name);
 
         ggml_metal_pipelines_add(lib->pipelines, name, res.pipeline);
     }
@@ -832,17 +838,261 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_compile_pipeline(ggml_
 }
 
 //
+// per-dispatch GPU timing (GGML_METAL_DISPATCH_TIMING)
+//
+
+#define GGML_METAL_TM_SLOTS 32
+#define GGML_METAL_TM_DISP_PER_SBUF 2048 // 2 samples per dispatch
+
+struct ggml_metal_tm_disp {
+    int      node;
+    uint32_t n_tg;
+    uint32_t n_th;
+    char     kname[128];
+    char     label[256];
+};
+
+struct ggml_metal_tm_rec {
+    int graph_id;
+    int graph_nodes;
+    int cb_id;
+
+    int n;
+    int cap;
+    struct ggml_metal_tm_disp * d;
+
+    NSMutableArray * sbufs;
+};
+
+static struct {
+    bool   on;
+    bool   dev_ready;
+    FILE * f;
+    int    skip;
+    int    max_graphs;
+    int    max_tokens;
+    int    graph_seen;
+    int    graph_id;
+    int    graph_nodes;
+    atomic_int cb_seq;
+
+    id<MTLDevice>     dev;
+    id<MTLCounterSet> cset;
+    NSLock *          lock;
+    NSMutableArray *  pool;
+} g_tm = { false, false, NULL, 0, 0, 0, 0, -1, 0, 0, nil, nil, nil, nil };
+
+static void ggml_metal_tm_close(void) {
+    if (g_tm.f) {
+        [g_tm.lock lock];
+        fflush(g_tm.f);
+        fclose(g_tm.f);
+        g_tm.f = NULL;
+        [g_tm.lock unlock];
+    }
+}
+
+static void ggml_metal_tm_init_env(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        const char * path = getenv("GGML_METAL_DISPATCH_TIMING");
+        if (!path || !*path) {
+            return;
+        }
+        g_tm.f = fopen(path, "w");
+        if (!g_tm.f) {
+            GGML_LOG_ERROR("%s: cannot open '%s' for writing, timing is off\n", __func__, path);
+            return;
+        }
+        g_tm.skip       = getenv("GGML_METAL_DISPATCH_TIMING_SKIP")   ? atoi(getenv("GGML_METAL_DISPATCH_TIMING_SKIP"))   : 0;
+        g_tm.max_graphs = getenv("GGML_METAL_DISPATCH_TIMING_GRAPHS") ? atoi(getenv("GGML_METAL_DISPATCH_TIMING_GRAPHS")) : 0;
+        g_tm.max_tokens = getenv("GGML_METAL_DISPATCH_TIMING_MAX_TOKENS") ? atoi(getenv("GGML_METAL_DISPATCH_TIMING_MAX_TOKENS")) : 0;
+        g_tm.lock = [[NSLock alloc] init];
+        g_tm.pool = [[NSMutableArray alloc] init];
+        fprintf(g_tm.f, "# ggml-metal dispatch timing v1\n");
+        fprintf(g_tm.f, "# G,graph,n_nodes,n_tokens\n");
+        fprintf(g_tm.f, "# C,cb,graph,n_nodes,n_disp,host_gpu_start_ns,host_gpu_end_ns\n");
+        fprintf(g_tm.f, "# K,cpu_sample,gpu_sample,mach_abs,uptime_raw_ns\n");
+        fprintf(g_tm.f, "# D,cb,seq,node,gpu_t0,gpu_t1,n_threadgroups,threads_per_tg,kernel,label\n");
+        atexit(ggml_metal_tm_close);
+        g_tm.on = true;
+        GGML_LOG_WARN("%s: dispatch timing on, writing '%s' (skip %d graphs, record %d, max tokens %d, 0 = all); dispatches do not overlap while recording\n",
+                __func__, path, g_tm.skip, g_tm.max_graphs, g_tm.max_tokens);
+    });
+}
+
+// needs a device: run on the first recorded encoder
+static bool ggml_metal_tm_init_dev(id<MTLDevice> dev) {
+    if (g_tm.dev_ready) {
+        return g_tm.on;
+    }
+    [g_tm.lock lock];
+    if (!g_tm.dev_ready) {
+        bool ok = false;
+        if (@available(macOS 11.0, iOS 14.0, *)) {
+            ok = [dev supportsCounterSampling:MTLCounterSamplingPointAtStageBoundary];
+        }
+        if (ok) {
+            ok = false;
+            for (id<MTLCounterSet> cs in dev.counterSets) {
+                if ([cs.name isEqualToString:MTLCommonCounterSetTimestamp]) {
+                    g_tm.cset = [cs retain];
+                    ok = true;
+                    break;
+                }
+            }
+        }
+        if (!ok) {
+            GGML_LOG_ERROR("%s: this GPU has no timestamp counters at encoder boundaries, timing is off\n", __func__);
+            g_tm.on = false;
+        }
+        g_tm.dev = [dev retain];
+        g_tm.dev_ready = true;
+    }
+    [g_tm.lock unlock];
+    return g_tm.on;
+}
+
+bool ggml_metal_timing_enabled(void) {
+    return g_tm.on && g_tm.graph_id >= 0;
+}
+
+bool ggml_metal_timing_graph_wanted(void) {
+    ggml_metal_tm_init_env();
+    return g_tm.on;
+}
+
+// graphs with more than GGML_METAL_DISPATCH_TIMING_MAX_TOKENS tokens are not counted and not recorded
+void ggml_metal_timing_graph_begin(int n_nodes, int n_tokens) {
+    ggml_metal_tm_init_env();
+    if (!g_tm.on) {
+        return;
+    }
+    if (g_tm.max_tokens > 0 && n_tokens > g_tm.max_tokens) {
+        g_tm.graph_id = -1;
+        return;
+    }
+    const int seen = g_tm.graph_seen++;
+    const bool rec = seen >= g_tm.skip && (g_tm.max_graphs <= 0 || seen < g_tm.skip + g_tm.max_graphs);
+    g_tm.graph_id    = rec ? seen : -1;
+    g_tm.graph_nodes = n_nodes;
+    if (rec) {
+        [g_tm.lock lock];
+        fprintf(g_tm.f, "G,%d,%d,%d\n", seen, n_nodes, n_tokens);
+        [g_tm.lock unlock];
+    }
+}
+
+static id<MTLCounterSampleBuffer> ggml_metal_tm_get_sbuf(void) {
+    id<MTLCounterSampleBuffer> sb = nil;
+    [g_tm.lock lock];
+    if (g_tm.pool.count > 0) {
+        sb = [[g_tm.pool lastObject] retain];
+        [g_tm.pool removeLastObject];
+    }
+    [g_tm.lock unlock];
+    if (sb) {
+        return sb;
+    }
+    MTLCounterSampleBufferDescriptor * desc = [[MTLCounterSampleBufferDescriptor alloc] init];
+    desc.counterSet  = g_tm.cset;
+    desc.storageMode = MTLStorageModeShared;
+    desc.sampleCount = 2*GGML_METAL_TM_DISP_PER_SBUF;
+    NSError * error = nil;
+    sb = [g_tm.dev newCounterSampleBufferWithDescriptor:desc error:&error];
+    [desc release];
+    if (!sb) {
+        GGML_ABORT("%s: cannot create a counter sample buffer: %s\n", __func__, error ? [[error description] UTF8String] : "?");
+    }
+    return sb;
+}
+
+static void ggml_metal_tm_finish(struct ggml_metal_tm_rec * rec, id<MTLCommandBuffer> cb) {
+    @autoreleasepool {
+        uint64_t cpu_s = 0;
+        uint64_t gpu_s = 0;
+        [g_tm.dev sampleTimestamps:&cpu_s gpuTimestamp:&gpu_s];
+        const uint64_t mabs = mach_absolute_time();
+        const uint64_t uptm = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+
+        [g_tm.lock lock];
+        if (g_tm.f) {
+            fprintf(g_tm.f, "K,%llu,%llu,%llu,%llu\n", cpu_s, gpu_s, mabs, uptm);
+            fprintf(g_tm.f, "C,%d,%d,%d,%d,%.0f,%.0f\n", rec->cb_id, rec->graph_id, rec->graph_nodes, rec->n,
+                    cb.GPUStartTime*1e9, cb.GPUEndTime*1e9);
+            if (cb.status != MTLCommandBufferStatusCompleted) {
+                fprintf(g_tm.f, "# command buffer %d status %d\n", rec->cb_id, (int) cb.status);
+            }
+            for (int k = 0; k < (int) rec->sbufs.count; ++k) {
+                id<MTLCounterSampleBuffer> sb = rec->sbufs[k];
+                const int i0 = k*GGML_METAL_TM_DISP_PER_SBUF;
+                const int n  = MIN(rec->n - i0, GGML_METAL_TM_DISP_PER_SBUF);
+                if (n <= 0) {
+                    continue;
+                }
+                NSData * data = [sb resolveCounterRange:NSMakeRange(0, 2*n)];
+                const MTLCounterResultTimestamp * ts = data ? (const MTLCounterResultTimestamp *) data.bytes : NULL;
+                for (int j = 0; j < n; ++j) {
+                    const struct ggml_metal_tm_disp * d = &rec->d[i0 + j];
+                    const long long t0 = ts && ts[2*j + 0].timestamp != MTLCounterErrorValue ? (long long) ts[2*j + 0].timestamp : -1;
+                    const long long t1 = ts && ts[2*j + 1].timestamp != MTLCounterErrorValue ? (long long) ts[2*j + 1].timestamp : -1;
+                    fprintf(g_tm.f, "D,%d,%d,%d,%lld,%lld,%u,%u,%s,%s\n", rec->cb_id, i0 + j, d->node, t0, t1, d->n_tg, d->n_th, d->kname, d->label);
+                }
+            }
+        }
+        for (id<MTLCounterSampleBuffer> sb in rec->sbufs) {
+            [g_tm.pool addObject:sb];
+        }
+        [g_tm.lock unlock];
+
+        [rec->sbufs release];
+        free(rec->d);
+        free(rec);
+    }
+}
+
+//
 // MTLComputeCommandEncoder wrapper
 //
 
 struct ggml_metal_encoder {
     id<MTLComputeCommandEncoder> obj;
+
+    // timing mode: the state is kept here and applied to a new encoder at each dispatch
+    struct ggml_metal_tm_rec * rec;
+    id<MTLCommandBuffer> cmd_buf;
+    id<MTLComputePipelineState> pso;
+    const char * kname;
+    id<MTLBuffer> buf [GGML_METAL_TM_SLOTS];
+    size_t        offs[GGML_METAL_TM_SLOTS];
+    void *        bytes     [GGML_METAL_TM_SLOTS];
+    size_t        bytes_size[GGML_METAL_TM_SLOTS];
+    size_t        bytes_cap [GGML_METAL_TM_SLOTS];
+    size_t        tgmem     [GGML_METAL_TM_SLOTS];
+    bool          tgmem_set [GGML_METAL_TM_SLOTS];
+    int  node;
+    char label[256];
 };
 
 ggml_metal_encoder_t ggml_metal_encoder_init(ggml_metal_cmd_buf_t cmd_buf_raw, bool concurrent) {
     ggml_metal_encoder_t res = calloc(1, sizeof(struct ggml_metal_encoder));
 
     id<MTLCommandBuffer> cmd_buf = (id<MTLCommandBuffer>) cmd_buf_raw;
+
+    if (ggml_metal_timing_enabled() && ggml_metal_tm_init_dev(cmd_buf.device)) {
+        struct ggml_metal_tm_rec * rec = calloc(1, sizeof(struct ggml_metal_tm_rec));
+        rec->graph_id    = g_tm.graph_id;
+        rec->graph_nodes = g_tm.graph_nodes;
+        rec->cb_id       = atomic_fetch_add(&g_tm.cb_seq, 1);
+        rec->sbufs       = [[NSMutableArray alloc] init];
+        res->rec     = rec;
+        res->cmd_buf = cmd_buf;
+        res->node    = -1;
+        [cmd_buf addCompletedHandler:^(id<MTLCommandBuffer> cb) {
+            ggml_metal_tm_finish(rec, cb);
+        }];
+        return res;
+    }
 
     if (concurrent) {
         res->obj = [cmd_buf computeCommandEncoderWithDispatchType: MTLDispatchTypeConcurrent];
@@ -857,16 +1107,38 @@ ggml_metal_encoder_t ggml_metal_encoder_init(ggml_metal_cmd_buf_t cmd_buf_raw, b
 
 void ggml_metal_encoder_free(ggml_metal_encoder_t encoder) {
     [encoder->obj release];
+    for (int i = 0; i < GGML_METAL_TM_SLOTS; ++i) {
+        free(encoder->bytes[i]);
+    }
     free(encoder);
 }
 
+void ggml_metal_encoder_set_label(ggml_metal_encoder_t encoder, int node_idx, const char * label) {
+    if (!encoder->rec) {
+        return;
+    }
+    encoder->node = node_idx;
+    snprintf(encoder->label, sizeof(encoder->label), "%s", label);
+    for (char * c = encoder->label; *c; ++c) {
+        if (*c == ',' || *c == '\n') {
+            *c = ';';
+        }
+    }
+}
+
 void ggml_metal_encoder_debug_group_push(ggml_metal_encoder_t encoder, const char * name) {
+    if (encoder->rec) {
+        return;
+    }
     @autoreleasepool {
         [encoder->obj pushDebugGroup:[NSString stringWithCString:name encoding:NSUTF8StringEncoding]];
     }
 }
 
 void ggml_metal_encoder_debug_group_pop (ggml_metal_encoder_t encoder) {
+    if (encoder->rec) {
+        return;
+    }
     [encoder->obj popDebugGroup];
 }
 
@@ -875,14 +1147,38 @@ void ggml_metal_encoder_set_pipeline(ggml_metal_encoder_t encoder, struct ggml_m
         GGML_ABORT("%s: nil Metal pipeline (missing kernel; see compile_pipeline log above)\n", __func__);
     }
 
+    if (encoder->rec) {
+        encoder->pso   = pipeline.pipeline->obj;
+        encoder->kname = pipeline.pipeline->name;
+        return;
+    }
+
     [encoder->obj setComputePipelineState:pipeline.pipeline->obj];
 }
 
 void ggml_metal_encoder_set_bytes(ggml_metal_encoder_t encoder, void * data, size_t size, int idx) {
+    if (encoder->rec) {
+        GGML_ASSERT(idx >= 0 && idx < GGML_METAL_TM_SLOTS);
+        if (encoder->bytes_cap[idx] < size) {
+            encoder->bytes[idx]     = realloc(encoder->bytes[idx], size);
+            encoder->bytes_cap[idx] = size;
+        }
+        memcpy(encoder->bytes[idx], data, size);
+        encoder->bytes_size[idx] = size;
+        encoder->buf[idx] = nil;
+        return;
+    }
     [encoder->obj setBytes:data length:size atIndex:idx];
 }
 
 void ggml_metal_encoder_set_buffer(ggml_metal_encoder_t encoder, struct ggml_metal_buffer_id buffer, int idx) {
+    if (encoder->rec) {
+        GGML_ASSERT(idx >= 0 && idx < GGML_METAL_TM_SLOTS);
+        encoder->buf [idx] = buffer.metal;
+        encoder->offs[idx] = buffer.offs;
+        encoder->bytes_size[idx] = 0;
+        return;
+    }
     [encoder->obj setBuffer:buffer.metal offset:buffer.offs atIndex:idx];
 }
 
@@ -890,18 +1186,81 @@ void ggml_metal_encoder_set_threadgroup_memory_size(ggml_metal_encoder_t encoder
     // ref: https://developer.apple.com/documentation/metal/mtlcomputecommandencoder/setthreadgroupmemorylength(_:index:)
     GGML_ASSERT(size % 16 == 0);
 
+    if (encoder->rec) {
+        GGML_ASSERT(idx >= 0 && idx < GGML_METAL_TM_SLOTS);
+        encoder->tgmem    [idx] = size;
+        encoder->tgmem_set[idx] = true;
+        return;
+    }
+
     [encoder->obj setThreadgroupMemoryLength:size atIndex:idx];
 }
 
+static void ggml_metal_tm_dispatch(ggml_metal_encoder_t encoder, MTLSize tg, MTLSize tptg) {
+    struct ggml_metal_tm_rec * rec = encoder->rec;
+
+    const int i  = rec->n;
+    const int si = i % GGML_METAL_TM_DISP_PER_SBUF;
+    if (si == 0) {
+        id<MTLCounterSampleBuffer> sb = ggml_metal_tm_get_sbuf();
+        [rec->sbufs addObject:sb];
+        [sb release];
+    }
+    if (rec->n == rec->cap) {
+        rec->cap = rec->cap ? 2*rec->cap : 256;
+        rec->d   = realloc(rec->d, rec->cap*sizeof(struct ggml_metal_tm_disp));
+    }
+    struct ggml_metal_tm_disp * d = &rec->d[rec->n++];
+    d->node = encoder->node;
+    d->n_tg = (uint32_t) (tg.width*tg.height*tg.depth);
+    d->n_th = (uint32_t) (tptg.width*tptg.height*tptg.depth);
+    snprintf(d->kname, sizeof(d->kname), "%s", encoder->kname ? encoder->kname : "?");
+    snprintf(d->label, sizeof(d->label), "%s", encoder->label);
+
+    @autoreleasepool {
+        MTLComputePassDescriptor * pd = [MTLComputePassDescriptor computePassDescriptor];
+        pd.dispatchType = MTLDispatchTypeSerial;
+        pd.sampleBufferAttachments[0].sampleBuffer = [rec->sbufs lastObject];
+        pd.sampleBufferAttachments[0].startOfEncoderSampleIndex = 2*si + 0;
+        pd.sampleBufferAttachments[0].endOfEncoderSampleIndex   = 2*si + 1;
+
+        id<MTLComputeCommandEncoder> e = [encoder->cmd_buf computeCommandEncoderWithDescriptor:pd];
+        [e setComputePipelineState:encoder->pso];
+        for (int k = 0; k < GGML_METAL_TM_SLOTS; ++k) {
+            if (encoder->bytes_size[k] > 0) {
+                [e setBytes:encoder->bytes[k] length:encoder->bytes_size[k] atIndex:k];
+            } else if (encoder->buf[k]) {
+                [e setBuffer:encoder->buf[k] offset:encoder->offs[k] atIndex:k];
+            }
+            if (encoder->tgmem_set[k]) {
+                [e setThreadgroupMemoryLength:encoder->tgmem[k] atIndex:k];
+            }
+        }
+        [e dispatchThreadgroups:tg threadsPerThreadgroup:tptg];
+        [e endEncoding];
+    }
+}
+
 void ggml_metal_encoder_dispatch_threadgroups(ggml_metal_encoder_t encoder, int tg0, int tg1, int tg2, int tptg0, int tptg1, int tptg2) {
+    if (encoder->rec) {
+        ggml_metal_tm_dispatch(encoder, MTLSizeMake(tg0, tg1, tg2), MTLSizeMake(tptg0, tptg1, tptg2));
+        return;
+    }
     [encoder->obj dispatchThreadgroups:MTLSizeMake(tg0, tg1, tg2) threadsPerThreadgroup:MTLSizeMake(tptg0, tptg1, tptg2)];
 }
 
 void ggml_metal_encoder_memory_barrier(ggml_metal_encoder_t encoder) {
+    // in timing mode each dispatch has its own encoder, and buffers are hazard-tracked between encoders
+    if (encoder->rec) {
+        return;
+    }
     [encoder->obj memoryBarrierWithScope:MTLBarrierScopeBuffers];
 }
 
 void ggml_metal_encoder_end_encoding(ggml_metal_encoder_t encoder) {
+    if (encoder->rec) {
+        return;
+    }
     [encoder->obj endEncoding];
 }
 
@@ -1151,7 +1510,14 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
             dev->mtl_device = MTLCreateSystemDefaultDevice();
 
             if (dev->mtl_device) {
-                dev->mtl_queue = [dev->mtl_device newCommandQueue];
+                // M1 fork: GGML_METAL_QUEUE_MAX=<n> sets how many command buffers may be in flight (Metal default 64)
+                const char * qmax = getenv("GGML_METAL_CB_CHUNK_OFF") ? NULL : getenv("GGML_METAL_QUEUE_MAX");
+                if (qmax && atoi(qmax) > 0) {
+                    dev->mtl_queue = [dev->mtl_device newCommandQueueWithMaxCommandBufferCount:atoi(qmax)];
+                    GGML_LOG_WARN("%s: command queue: max %d command buffers in flight\n", __func__, atoi(qmax));
+                } else {
+                    dev->mtl_queue = [dev->mtl_device newCommandQueue];
+                }
                 if (dev->mtl_queue == nil) {
                     GGML_LOG_ERROR("%s: error: failed to create command queue\n", __func__);
                 }

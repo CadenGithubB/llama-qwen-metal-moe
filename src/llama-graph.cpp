@@ -1656,6 +1656,8 @@ void llm_graph_result::reset() {
     hdmd_inputs.clear();
     f32_inputs.clear();
 
+    layout_reduced = false;
+
     const size_t meta_size = ggml_tensor_overhead()*max_nodes + ggml_graph_overhead_custom(max_nodes, false);
     if (meta_size != buf_compute_meta_size) {
         // not make_unique: it would zero the whole reserve and make its pages resident

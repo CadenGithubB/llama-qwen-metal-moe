@@ -254,6 +254,9 @@ static test_cases_t make_test_cases_eval() {
 static test_cases_t make_test_cases_perf() {
     test_cases_t test_cases;
     add_group_cases(test_cases, TEST_GROUP_GEMM,      add_perf_cases_gemm);
+    if (getenv("CPX_PERF")) {
+        return test_cases; // M1 fork: see add_perf_cases_cpx
+    }
     add_group_cases(test_cases, TEST_GROUP_CONV,      add_perf_cases_conv);
     add_group_cases(test_cases, TEST_GROUP_ATTENTION, add_perf_cases_attention);
     add_group_cases(test_cases, TEST_GROUP_RECURRENT, add_perf_cases_recurrent);

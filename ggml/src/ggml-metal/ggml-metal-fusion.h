@@ -43,6 +43,12 @@ typedef enum ggml_metal_fusion_id {
     GGML_METAL_FUSION_MOE_REDUCE,   // MUL + expert VIEWs + ADD chain (MoE output reduction)
     GGML_METAL_FUSION_SSM_CONV_SILU, // SSM_CONV + UNARY (silu)
     GGML_METAL_FUSION_MUL_MAT_ADD,  // MUL_MAT + ADD (residual added in the few-row MMA store)
+    GGML_METAL_FUSION_SCALE_SILU,   // M1 fork: SCALE + VIEW + UNARY (silu of the leading part; the scaled vector stays an output)
+    GGML_METAL_FUSION_SSM_CONV_STATE, // CONCAT + CPY + SSM_CONV + UNARY (silu): conv state of a recurrent layer
+    GGML_METAL_FUSION_GDN_PROLOGUE,   // q/k RMS_NORM + SCALE, gate ADD + SOFTPLUS + MUL, beta SIGMOID, GATED_DELTA_NET + CPY
+    GGML_METAL_FUSION_MUL_MV_POST,    // M1 fork: MUL_MAT (q8_0 mat-vec) + SCALE + VIEW + UNARY (silu): scale and silu applied in the store
+    GGML_METAL_FUSION_SSM_CONV_REPLAY, // M1 fork: GET_ROWS + CONCAT + CPY + CONT + SSM_CONV + UNARY (silu): conv state with replay (MTP)
+    GGML_METAL_FUSION_KPOOL_MEAN,      // M1 fork: GET_ROWS (f16 rows) + CONT + ADD x (k-1) + SCALE: mean of k cache rows (k-pool indexer key)
 } ggml_metal_fusion_id;
 
 struct ggml_metal_fusion; // defined in ggml-metal-fusion.cpp
@@ -52,11 +58,26 @@ typedef struct ggml_metal_fusion ggml_metal_fusion;
 // access the fusion identifier without exposing the full pattern definition
 ggml_metal_fusion_id ggml_metal_fusion_get_id(const struct ggml_metal_fusion * fusion);
 
+// move the nodes of the recurrent-layer fusions next to each other (conv state, gdn prologue) and add the
+// alloc dependencies that keep their inputs alive until the fused kernel runs. call before graph optimize
+void ggml_metal_fusion_gather(
+        void * user_data,
+        void (*add_alloc_dep)(void *, struct ggml_tensor *, struct ggml_tensor *),
+        struct ggml_cgraph * gf);
+
 // apply any alloc-dependencies required by the fused kernels during graph optimize
 void ggml_metal_fusion_add_alloc_deps(
         void * user_data,
         void (*add_alloc_dep)(void *, struct ggml_tensor *, struct ggml_tensor *),
         struct ggml_cgraph * gf);
+
+// M1 fork: switches of the replay conv fusion, read once (GGML_METAL_SSM_REPLAY_OFF, GGML_METAL_SSM_REPLAY_VERIFY)
+bool ggml_metal_fusion_ssm_replay_off(void);
+bool ggml_metal_fusion_ssm_replay_verify(void);
+
+// M1 fork: switches of the k-pool mean fusion, read once (GGML_METAL_KPOOL_MEAN_OFF, GGML_METAL_KPOOL_MEAN_VERIFY)
+bool ggml_metal_fusion_kpool_mean_off(void);
+bool ggml_metal_fusion_kpool_mean_verify(void);
 
 // ---- shared fusion info ---------------------------------------------------
 
